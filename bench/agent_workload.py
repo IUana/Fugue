@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent-shaped workload for Lantern, modeled on how Orbit (a personal agent) uses its LLMs.
+"""Agent-shaped workload for Fugue, modeled on how Orbit (a personal agent) uses its LLMs.
 Standard library only. The prompts are synthetic; only the structure follows Orbit.
 
 Foreground (priority interactive): --users conversations of --turns turns. Every turn sends
@@ -37,12 +37,12 @@ SYSTEM = """你是用户的个人助理 Orbit，长期陪伴用户学习、求�
 ## 核心记忆
 - 用户是计算机专业本科生，2027 年 1 月找日常实习，4 月冲刺大厂和 AI 独角兽的暑期实习。
 - 目标岗位：Agent 工程、AI 后端、C++ 后端；长期方向是端侧 AI 推理。
-- 主力项目：Orbit（Python/asyncio 个人助理）与 Lantern（C++ 端侧推理调度服务）。
+- 主力项目：Orbit（Python/asyncio 个人助理）与 Fugue（C++ 端侧推理调度服务）。
 - C++ 水平：熟悉 C++17、RAII、多线程与内存模型，正在补 CUDA 和量化知识。
 - 偏好：讨论技术时要直接、具体，不要客套；喜欢看数据和对照实验。
 - 作息：工作日晚上 9 点后效率最高，周日上午固定复盘一周进度。
 - 最近的困难：实验数据样本太少，担心面试时被追问统计显著性。
-- 承诺：12 月 31 日前完成 Lantern 第三周的实验和 README。
+- 承诺：12 月 31 日前完成 Fugue 第三周的实验和 README。
 
 ## 可用工具
 - search_memory(query: str, k: int = 5)：在长期记忆里检索与问题相关的事实和事件。
@@ -110,7 +110,7 @@ def payload(kind, rng):
     if kind == "brief":
         items = [f"{i + 1}. 《{t}的新进展》：作者报告在 {rng.randint(2, 64)} 张卡上把延迟降低了 {rng.randint(5, 60)}%，附开源代码。"
                  for i, t in enumerate(rng.sample(TOPICS, 5))]
-        return "<goals>\n找到 AI 后端实习；完成 Lantern 实验\n</goals>\n\n<items>\n" + "\n".join(items) + "\n</items>"
+        return "<goals>\n找到 AI 后端实习；完成 Fugue 实验\n</goals>\n\n<items>\n" + "\n".join(items) + "\n</items>"
     company = rng.choice(["某大厂", "某 AI 独角兽", "某量化私募", "某创业公司"])
     return (f"发件人：{company}招聘组\n主题：{rng.choice(['面试邀请', '笔试通知', '补充材料'])}\n\n同学你好，"
             f"请于 {rng.randint(18, 28)} 日前回复确认{rng.choice(['一面', '笔试', '材料'])}时间。"
@@ -237,9 +237,9 @@ def main():
         for kind in JOBS:
             rs = [r for r in bg_ok if r["kind"] == kind]
             s[f"bg_cached_{kind}"] = cached_ratio(rs)
-        prompt = counter_delta(m0, m1, "lantern_prompt_tokens_total")
-        s["srv_prefix_hit"] = counter_delta(m0, m1, "lantern_prompt_cached_tokens_total") / prompt if prompt else float("nan")
-        s["srv_evictions"] = counter_delta(m0, m1, "lantern_prefix_cache_evictions_total")
+        prompt = counter_delta(m0, m1, "fugue_prompt_tokens_total")
+        s["srv_prefix_hit"] = counter_delta(m0, m1, "fugue_prompt_cached_tokens_total") / prompt if prompt else float("nan")
+        s["srv_evictions"] = counter_delta(m0, m1, "fugue_prefix_cache_evictions_total")
         rounds.append(s)
         if args.out:
             with open(args.out, "a", encoding="utf-8") as f:

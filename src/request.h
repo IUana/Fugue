@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace lantern {
+namespace fugue {
 
 using Clock = std::chrono::steady_clock;
 
@@ -127,4 +127,4 @@ struct Request {
     }
 };
 
-} // namespace lantern
+} // namespace fugue

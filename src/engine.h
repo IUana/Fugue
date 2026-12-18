@@ -14,7 +14,7 @@
 #include <thread>
 #include <vector>
 
-namespace lantern {
+namespace fugue {
 
 enum class KvAlloc {
     kConservative, // book prompt + max_new cells at admission; a running request never runs out
@@ -170,4 +170,4 @@ private:
     Stats              stats_;
 };
 
-} // namespace lantern
+} // namespace fugue

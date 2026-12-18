@@ -9,7 +9,7 @@
 # Env:   ROUNDS=3  THREADS=8  ONLY="m1 m2 m3 m4 m5"   (results go to results/)
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${BIN:-$HOME/build/lantern/release/lantern}"
+BIN="${BIN:-$HOME/build/fugue/release/fugue}"
 MODEL="${1:-$ROOT/models/qwen2.5-0.5b-instruct-q4_k_m.gguf}"
 THREADS="${THREADS:-8}"
 ROUNDS="${ROUNDS:-3}"

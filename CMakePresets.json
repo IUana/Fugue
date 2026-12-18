@@ -5,7 +5,7 @@
       "name": "base",
       "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "$env{HOME}/build/lantern/${presetName}"
+      "binaryDir": "$env{HOME}/build/fugue/${presetName}"
     },
     {
       "name": "dev",
@@ -23,13 +23,13 @@
       "name": "asan",
       "inherits": "base",
       "displayName": "Debug + ASan/UBSan",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "LANTERN_ASAN": "ON" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "FUGUE_ASAN": "ON" }
     },
     {
       "name": "tsan",
       "inherits": "base",
       "displayName": "RelWithDebInfo + TSan",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "LANTERN_TSAN": "ON" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "FUGUE_TSAN": "ON" }
     }
   ],
   "buildPresets": [

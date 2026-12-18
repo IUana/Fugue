@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <string_view>
 
-namespace lantern {
+namespace fugue {
 
 // Length of the longest prefix of s that does not end inside a multi-byte UTF-8 sequence.
 // One token can carry only part of a CJK character or emoji; the rest arrives with the next token.
@@ -27,4 +27,4 @@ inline size_t utf8_complete_prefix(std::string_view s) {
     return n; // no lead byte in the last 4 bytes: invalid input, pass it through
 }
 
-} // namespace lantern
+} // namespace fugue

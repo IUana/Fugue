@@ -12,7 +12,7 @@
 #include <memory>
 #include <vector>
 
-namespace lantern {
+namespace fugue {
 
 using json = nlohmann::json;
 
@@ -196,11 +196,11 @@ HttpServer::HttpServer(Engine & engine, std::string model_name, const HttpOption
     });
     svr_.Get("/metrics", [this](const httplib::Request &, httplib::Response & res) {
         std::string out = engine_.metrics_text();
-        prom_header(out, "lantern_http_responses_total", "counter", "HTTP responses by status code.");
+        prom_header(out, "fugue_http_responses_total", "counter", "HTTP responses by status code.");
         {
             std::lock_guard<std::mutex> lk(codes_mu_);
             for (const auto & [code, n] : codes_) {
-                prom_sample(out, "lantern_http_responses_total", "code=\"" + std::to_string(code) + "\"", static_cast<double>(n));
+                prom_sample(out, "fugue_http_responses_total", "code=\"" + std::to_string(code) + "\"", static_cast<double>(n));
             }
         }
         res.set_content(out, "text/plain; version=0.0.4");
@@ -358,4 +358,4 @@ void HttpServer::handle_chat(const httplib::Request & http_req, httplib::Respons
         });
 }
 
-} // namespace lantern
+} // namespace fugue

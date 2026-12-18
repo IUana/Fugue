@@ -17,7 +17,7 @@
         }                                                                                 \
     } while (0)
 
-using namespace lantern;
+using namespace fugue;
 using namespace std::chrono_literals;
 
 namespace {

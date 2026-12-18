@@ -2,7 +2,7 @@
 
 #include <climits>
 
-namespace lantern {
+namespace fugue {
 
 Tokenizer::Tokenizer(const llama_model * model)
     : vocab_(llama_model_get_vocab(model)),
@@ -63,4 +63,4 @@ std::string Tokenizer::piece(llama_token tok) const {
     return s;
 }
 
-} // namespace lantern
+} // namespace fugue

@@ -6,7 +6,7 @@
      prefix 决定读哪组环境变量：前台对话用 LLM_*，后台的记忆抽取、反思用 BG_LLM_*。
 -    BG_LLM_* 没配时回退到 LLM_*，所以只配一套也能跑。"""
 +    BG_LLM_* 没配时回退到 LLM_*，所以只配一套也能跑。
-+    {prefix}_PRIORITY（interactive / background）作为 X-Priority 头发给服务端：Lantern 按它调度，
++    {prefix}_PRIORITY（interactive / background）作为 X-Priority 头发给服务端：Fugue 按它调度，
 +    其他 OpenAI 兼容服务会忽略这个头。"""
  
      def __init__(self, model=None, api_key=None, base_url=None, *, prefix="LLM", context_window=128_000):

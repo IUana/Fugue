@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace lantern {
+namespace fugue {
 
 // Prometheus histogram with fixed upper bounds. Not thread-safe; the owner locks.
 class Histogram {
@@ -30,4 +30,4 @@ private:
 void prom_header(std::string & out, const std::string & name, const char * type, const std::string & help);
 void prom_sample(std::string & out, const std::string & name, const std::string & labels, double value);
 
-} // namespace lantern
+} // namespace fugue

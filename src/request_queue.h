@@ -10,7 +10,7 @@
 #include <mutex>
 #include <vector>
 
-namespace lantern {
+namespace fugue {
 
 // Bounded two-class queue between HTTP workers (producers) and the engine thread (consumer).
 // When it is full, try_push fails and the caller answers 429 instead of growing memory.
@@ -151,4 +151,4 @@ private:
     bool                            closed_ = false;
 };
 
-} // namespace lantern
+} // namespace fugue

@@ -1,4 +1,13 @@
-# Lantern（暂名）
+<p align="center">
+  <img src="assets/logo.png" width="180" alt="Fugue">
+</p>
+
+<h1 align="center">Fugue</h1>
+
+<p align="center">
+  <i>Every voice in time. Every thought in flow.</i><br>
+  让每一次对话及时得到回应，让每一段思考从容接续。
+</p>
 
 面向 Agent 负载的端侧 LLM 推理调度服务。C++17，基于 llama.cpp 的 C API，对外提供 OpenAI 兼容的流式接口。
 
@@ -36,7 +45,7 @@ src/
   llama_handles.h     unique_ptr + 自定义 deleter 的 RAII 封装
   utf8.h              按完整 UTF-8 字符切分 token 片段
 tests/test_basics.cpp 队列调度规则、通道、UTF-8、直方图格式（不需要模型）
-tests/test_engine.cpp 真模型上的前缀复用、抢占、乐观分配、JSON、取消（LANTERN_TEST_MODEL）
+tests/test_engine.cpp 真模型上的前缀复用、抢占、乐观分配、JSON、取消（FUGUE_TEST_MODEL）
 bench/bench.py        压测：closed / mixed（固定窗口）两种模式，多轮，ITL，采样 /metrics
 bench/agent_workload.py  按 Orbit 结构构造的 Agent 负载：多轮对话 + 四类后台 JSON 任务
 bench/run_experiments.sh 指标 ①–⑤ 的完整实验，结果写到 results/
@@ -47,10 +56,10 @@ third_party/llama.cpp submodule（同时提供 cpp-httplib 和 nlohmann/json）
 
 ## 构建（WSL2 Ubuntu）
 
-源码放在 Windows 盘上，构建目录放在 WSL 自己的文件系统（`~/build/lantern/<preset>`），避免 `/mnt/c` 拖慢编译。
+源码放在 Windows 盘上，构建目录放在 WSL 自己的文件系统（`~/build/fugue/<preset>`），避免 `/mnt/c` 拖慢编译。
 
 ```bash
-cd /mnt/c/Users/PC/Desktop/Learn/Backend/lantern
+cd fugue
 git submodule update --init --depth 1   # 新 clone 时需要
 cmake --preset dev && cmake --build --preset dev -j
 ctest --preset dev                      # models/ 里有模型时会跑 test_engine，否则跳过
@@ -69,7 +78,7 @@ ctest --preset dev                      # models/ 里有模型时会跑 test_eng
 
 ```bash
 bash scripts/download_model.sh       # 默认 Qwen2.5-0.5B-Instruct Q4_K_M，约 491 MB
-~/build/lantern/release/lantern -m models/qwen2.5-0.5b-instruct-q4_k_m.gguf -t 8 --slots 4 --reserved 1
+~/build/fugue/release/fugue -m models/qwen2.5-0.5b-instruct-q4_k_m.gguf -t 8 --slots 4 --reserved 1
 ```
 
 | 参数 | 默认 | 含义 |
@@ -251,7 +260,7 @@ prefill 和 decode 用同一套逻辑（「把 KV 补到输入长度」），所
 
 见 [examples/orbit/README.md](examples/orbit/README.md)。要点：
 
-- Orbit 的 LLM 层本来就分成 `LLM_*`（前台 agent 循环，带 tools）、`BG_LLM_*`（记忆抽取、反思等）、`QUARANTINE_LLM_*`（解析不可信的邮件和网页）。后两类都是 `complete(json_mode=True)`，可以直接指向 Lantern；前台依赖 tool calling，Lantern 还不支持，继续用云端模型。
+- Orbit 的 LLM 层本来就分成 `LLM_*`（前台 agent 循环，带 tools）、`BG_LLM_*`（记忆抽取、反思等）、`QUARANTINE_LLM_*`（解析不可信的邮件和网页）。后两类都是 `complete(json_mode=True)`，可以直接指向 Fugue；前台依赖 tool calling，Fugue 还不支持，继续用云端模型。
 - 补丁 1：`{prefix}_PRIORITY` 作为 `X-Priority` 头发出，后台调用因此走 background。
 - 补丁 2：读 Orbit 代码时发现，记忆抽取的 prompt 第一行是精确到分钟的 `今天是 {today}`，前缀缓存几乎完全失效。把这一行挪到末尾，效果见指标 ③。这条对云端 API 的 prompt caching 同样成立。
 - 指标 ③ 用的是按 Orbit 结构构造的合成负载，**不是 Orbit 真实流量的回放**；真实数据要打上补丁跑一段时间后读 `/metrics`。

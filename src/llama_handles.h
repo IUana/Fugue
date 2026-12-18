@@ -4,7 +4,7 @@
 
 #include <memory>
 
-namespace lantern {
+namespace fugue {
 
 struct ModelDeleter {
     void operator()(llama_model * p) const noexcept { llama_model_free(p); }
@@ -34,4 +34,4 @@ public:
     BackendGuard & operator=(const BackendGuard &) = delete;
 };
 
-} // namespace lantern
+} // namespace fugue

@@ -10,7 +10,7 @@
 #include <mutex>
 #include <string>
 
-namespace lantern {
+namespace fugue {
 
 class Engine;
 
@@ -64,4 +64,4 @@ private:
     std::map<int, uint64_t> codes_; // responses by HTTP status, for /metrics
 };
 
-} // namespace lantern
+} // namespace fugue

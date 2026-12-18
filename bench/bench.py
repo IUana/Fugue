@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Load generator for Lantern's streaming chat API. Standard library only.
+"""Load generator for Fugue's streaming chat API. Standard library only.
 
 Modes
   closed  --concurrency workers send requests back to back until --requests are done.
@@ -132,8 +132,8 @@ def counter_delta(before, after, name):
 class GaugeSampler:
     """Polls /metrics a few times per second and averages a few gauges."""
 
-    NAMES = ["lantern_kv_booked_cells", "lantern_kv_used_cells", "lantern_prefix_cache_cells",
-             'lantern_slots_busy{priority="interactive"}', 'lantern_slots_busy{priority="background"}']
+    NAMES = ["fugue_kv_booked_cells", "fugue_kv_used_cells", "fugue_prefix_cache_cells",
+             'fugue_slots_busy{priority="interactive"}', 'fugue_slots_busy{priority="background"}']
 
     def __init__(self, url, period=0.2):
         self.url, self.period = url, period
@@ -299,18 +299,18 @@ def summarize_round(args, results, bg_results, wall, bg_window_tokens, m0, m1, s
             "bg_itl_p95": percentile([g * 1000 for g in itl_gaps(bg_ok)], 95),
         })
     if m0 and m1:
-        prompt = counter_delta(m0, m1, "lantern_prompt_tokens_total")
+        prompt = counter_delta(m0, m1, "fugue_prompt_tokens_total")
         s.update({
-            "srv_preemptions": counter_delta(m0, m1, "lantern_preemptions_total"),
-            "srv_recomputed": counter_delta(m0, m1, "lantern_recomputed_tokens_total"),
-            "srv_evictions": counter_delta(m0, m1, "lantern_prefix_cache_evictions_total"),
-            "srv_prefix_hit": counter_delta(m0, m1, "lantern_prompt_cached_tokens_total") / prompt if prompt else 0.0,
+            "srv_preemptions": counter_delta(m0, m1, "fugue_preemptions_total"),
+            "srv_recomputed": counter_delta(m0, m1, "fugue_recomputed_tokens_total"),
+            "srv_evictions": counter_delta(m0, m1, "fugue_prefix_cache_evictions_total"),
+            "srv_prefix_hit": counter_delta(m0, m1, "fugue_prompt_cached_tokens_total") / prompt if prompt else 0.0,
         })
     if sampler is not None and sampler.samples:
         s.update({
-            "kv_booked_mean": sampler.mean("lantern_kv_booked_cells"),
-            "kv_used_mean": sampler.mean("lantern_kv_used_cells"),
-            "busy_mean": sampler.mean('lantern_slots_busy{priority="interactive"}') + sampler.mean('lantern_slots_busy{priority="background"}'),
+            "kv_booked_mean": sampler.mean("fugue_kv_booked_cells"),
+            "kv_used_mean": sampler.mean("fugue_kv_used_cells"),
+            "busy_mean": sampler.mean('fugue_slots_busy{priority="interactive"}') + sampler.mean('fugue_slots_busy{priority="background"}'),
         })
     return s
 

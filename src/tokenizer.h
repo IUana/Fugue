@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace lantern {
+namespace fugue {
 
 struct ChatMessage {
     std::string role;
@@ -28,4 +28,4 @@ private:
     const char *        tmpl_;
 };
 
-} // namespace lantern
+} // namespace fugue

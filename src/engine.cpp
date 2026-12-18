@@ -7,7 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 
-namespace lantern {
+namespace fugue {
 
 namespace {
 
@@ -815,52 +815,52 @@ std::string Engine::metrics_text() const {
         prom_sample(out, name, "", static_cast<double>(v));
     };
 
-    prom_header(out, "lantern_queue_depth", "gauge", "Requests waiting for a slot.");
+    prom_header(out, "fugue_queue_depth", "gauge", "Requests waiting for a slot.");
     for (size_t i = 0; i < 2; ++i) {
-        prom_sample(out, "lantern_queue_depth", pl(i), queued[i]);
+        prom_sample(out, "fugue_queue_depth", pl(i), queued[i]);
     }
-    gauge("lantern_slots_total", "Slots (sequences decoded together).", cfg_.n_slots);
-    prom_header(out, "lantern_slots_busy", "gauge", "Slots running a request.");
+    gauge("fugue_slots_total", "Slots (sequences decoded together).", cfg_.n_slots);
+    prom_header(out, "fugue_slots_busy", "gauge", "Slots running a request.");
     for (size_t i = 0; i < 2; ++i) {
-        prom_sample(out, "lantern_slots_busy", pl(i), g.busy[i]);
+        prom_sample(out, "fugue_slots_busy", pl(i), g.busy[i]);
     }
-    gauge("lantern_kv_capacity_cells", "KV cache size in cells (tokens).", n_ctx_);
-    gauge("lantern_kv_booked_cells", "Cells booked by running requests plus cells held by cached prefixes.", g.kv_booked);
-    gauge("lantern_kv_used_cells", "Tokens held by all sequences; a shared cell counts once per sequence.", g.kv_used);
-    gauge("lantern_prefix_cache_sequences", "Sequences that only hold a cached prefix.", g.cached_seqs);
-    gauge("lantern_prefix_cache_cells", "Tokens held by cached prefixes.", g.cached_tokens);
+    gauge("fugue_kv_capacity_cells", "KV cache size in cells (tokens).", n_ctx_);
+    gauge("fugue_kv_booked_cells", "Cells booked by running requests plus cells held by cached prefixes.", g.kv_booked);
+    gauge("fugue_kv_used_cells", "Tokens held by all sequences; a shared cell counts once per sequence.", g.kv_used);
+    gauge("fugue_prefix_cache_sequences", "Sequences that only hold a cached prefix.", g.cached_seqs);
+    gauge("fugue_prefix_cache_cells", "Tokens held by cached prefixes.", g.cached_tokens);
 
-    prom_header(out, "lantern_requests_finished_total", "counter", "Requests that ended, by finish reason.");
+    prom_header(out, "fugue_requests_finished_total", "counter", "Requests that ended, by finish reason.");
     for (size_t i = 0; i < 2; ++i) {
         for (size_t r = 0; r < 4; ++r) {
-            prom_sample(out, "lantern_requests_finished_total", pl(i) + ",reason=\"" + kReasons[r] + "\"", static_cast<double>(st.finished[i][r]));
+            prom_sample(out, "fugue_requests_finished_total", pl(i) + ",reason=\"" + kReasons[r] + "\"", static_cast<double>(st.finished[i][r]));
         }
     }
-    counter("lantern_prompt_tokens_total", "Prompt tokens of admitted requests.", st.prompt_tokens);
-    counter("lantern_prompt_cached_tokens_total", "Prompt tokens served from the prefix cache.", st.cached_tokens);
-    counter("lantern_completion_tokens_total", "Generated tokens.", st.completion_tokens);
-    counter("lantern_recomputed_tokens_total", "Tokens prefilled again after a preemption.", st.recomputed_tokens);
-    counter("lantern_preemptions_total", "Running requests sent back to the queue.", st.preemptions);
-    counter("lantern_prefix_cache_evictions_total", "Cached prefixes dropped to free a sequence or KV cells.", st.evictions);
-    counter("lantern_kv_grows_total", "Optimistic KV bookings extended by one chunk.", st.kv_grows);
+    counter("fugue_prompt_tokens_total", "Prompt tokens of admitted requests.", st.prompt_tokens);
+    counter("fugue_prompt_cached_tokens_total", "Prompt tokens served from the prefix cache.", st.cached_tokens);
+    counter("fugue_completion_tokens_total", "Generated tokens.", st.completion_tokens);
+    counter("fugue_recomputed_tokens_total", "Tokens prefilled again after a preemption.", st.recomputed_tokens);
+    counter("fugue_preemptions_total", "Running requests sent back to the queue.", st.preemptions);
+    counter("fugue_prefix_cache_evictions_total", "Cached prefixes dropped to free a sequence or KV cells.", st.evictions);
+    counter("fugue_kv_grows_total", "Optimistic KV bookings extended by one chunk.", st.kv_grows);
 
-    prom_header(out, "lantern_step_duration_seconds", "histogram", "Time of one llama_process call.");
-    st.step_seconds.render(out, "lantern_step_duration_seconds", "");
-    prom_header(out, "lantern_step_batch_tokens", "histogram", "Tokens in one llama_process call.");
-    st.batch_tokens.render(out, "lantern_step_batch_tokens", "");
-    prom_header(out, "lantern_queue_wait_seconds", "histogram", "Submit to first admission.");
+    prom_header(out, "fugue_step_duration_seconds", "histogram", "Time of one llama_process call.");
+    st.step_seconds.render(out, "fugue_step_duration_seconds", "");
+    prom_header(out, "fugue_step_batch_tokens", "histogram", "Tokens in one llama_process call.");
+    st.batch_tokens.render(out, "fugue_step_batch_tokens", "");
+    prom_header(out, "fugue_queue_wait_seconds", "histogram", "Submit to first admission.");
     for (size_t i = 0; i < 2; ++i) {
-        st.queue_seconds[i].render(out, "lantern_queue_wait_seconds", pl(i));
+        st.queue_seconds[i].render(out, "fugue_queue_wait_seconds", pl(i));
     }
-    prom_header(out, "lantern_ttft_seconds", "histogram", "Submit to first token.");
+    prom_header(out, "fugue_ttft_seconds", "histogram", "Submit to first token.");
     for (size_t i = 0; i < 2; ++i) {
-        st.ttft_seconds[i].render(out, "lantern_ttft_seconds", pl(i));
+        st.ttft_seconds[i].render(out, "fugue_ttft_seconds", pl(i));
     }
-    prom_header(out, "lantern_inter_token_latency_seconds", "histogram", "Time between two tokens of one request.");
+    prom_header(out, "fugue_inter_token_latency_seconds", "histogram", "Time between two tokens of one request.");
     for (size_t i = 0; i < 2; ++i) {
-        st.itl_seconds[i].render(out, "lantern_inter_token_latency_seconds", pl(i));
+        st.itl_seconds[i].render(out, "fugue_inter_token_latency_seconds", pl(i));
     }
     return out;
 }
 
-} // namespace lantern
+} // namespace fugue

@@ -1,4 +1,4 @@
-// Engine tests with a real model. Skipped (exit 77) when LANTERN_TEST_MODEL is not set.
+// Engine tests with a real model. Skipped (exit 77) when FUGUE_TEST_MODEL is not set.
 // All requests are greedy, so outputs are deterministic for a fixed batch composition.
 
 #include "engine.h"
@@ -20,7 +20,7 @@
         }                                                                                 \
     } while (0)
 
-using namespace lantern;
+using namespace fugue;
 using namespace std::chrono_literals;
 
 namespace {
@@ -206,7 +206,7 @@ void test_optimistic_under_pressure() {
     const auto m = e.metrics_text();
     std::printf("  optimistic, 4 x (~30 + 200) tokens in 512 cells: %d preemptions\n", preemptions);
     CHECK(preemptions > 0);
-    CHECK(m.find("lantern_kv_grows_total") != std::string::npos);
+    CHECK(m.find("fugue_kv_grows_total") != std::string::npos);
 }
 
 void test_json_mode() {
@@ -250,9 +250,9 @@ void test_cancel_while_queued() {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
-    g_model = std::getenv("LANTERN_TEST_MODEL");
+    g_model = std::getenv("FUGUE_TEST_MODEL");
     if (g_model == nullptr || *g_model == '\0') {
-        std::puts("LANTERN_TEST_MODEL not set, skipping");
+        std::puts("FUGUE_TEST_MODEL not set, skipping");
         return 77;
     }
     llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);

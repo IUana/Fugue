@@ -20,7 +20,7 @@ void on_signal(int sig) {
 }
 
 struct Args {
-    lantern::EngineConfig engine;
+    fugue::EngineConfig engine;
     std::string           host    = "127.0.0.1";
     int                   port    = 8080;
     bool                  verbose = false;
@@ -109,9 +109,9 @@ bool parse_args(int argc, char ** argv, Args & a) {
             } else if (k == "--kv-alloc") {
                 const std::string mode = value();
                 if (mode == "conservative") {
-                    e.kv_alloc = lantern::KvAlloc::kConservative;
+                    e.kv_alloc = fugue::KvAlloc::kConservative;
                 } else if (mode == "optimistic") {
-                    e.kv_alloc = lantern::KvAlloc::kOptimistic;
+                    e.kv_alloc = fugue::KvAlloc::kOptimistic;
                 } else {
                     throw std::invalid_argument("--kv-alloc expects conservative or optimistic, got '" + mode + "'");
                 }
@@ -141,7 +141,7 @@ bool parse_args(int argc, char ** argv, Args & a) {
         if (e.n_batch < e.n_slots) {
             throw std::invalid_argument("--batch must be at least --slots");
         }
-        if (!e.kv_unified && e.kv_alloc == lantern::KvAlloc::kOptimistic) {
+        if (!e.kv_unified && e.kv_alloc == fugue::KvAlloc::kOptimistic) {
             throw std::invalid_argument("--kv-alloc optimistic needs the shared KV pool, drop --kv-split");
         }
     } catch (const std::exception & ex) {
@@ -178,16 +178,16 @@ int main(int argc, char ** argv) {
         quiet_llama_logs();
     }
 
-    lantern::HttpOptions http_opts;
+    fugue::HttpOptions http_opts;
     http_opts.max_threads       = static_cast<size_t>(args.engine.n_slots) + args.engine.queue_capacity + 32;
     http_opts.max_pending_conns = http_opts.max_threads; // a burst waits briefly for a worker and gets 429, not a reset
 
-    lantern::BackendGuard backend;
+    fugue::BackendGuard backend;
     try {
-        lantern::Engine     engine(args.engine);
-        lantern::HttpServer server(engine, std::filesystem::path(args.engine.model_path).stem().string(), http_opts);
+        fugue::Engine     engine(args.engine);
+        fugue::HttpServer server(engine, std::filesystem::path(args.engine.model_path).stem().string(), http_opts);
         if (!server.bind(args.host, args.port)) {
-            std::fprintf(stderr, "lantern: cannot bind %s:%d\n", args.host.c_str(), args.port);
+            std::fprintf(stderr, "fugue: cannot bind %s:%d\n", args.host.c_str(), args.port);
             return 1;
         }
 
@@ -197,9 +197,9 @@ int main(int argc, char ** argv) {
         engine.start();
         std::thread http([&server] { server.run(); });
         const auto & e = args.engine;
-        std::fprintf(stderr, "lantern: listening on http://%s:%d (slots=%d, seqs=%d, kv=%d %s %s, prefix cache %s, preempt %s, max prompt=%d)\n",
+        std::fprintf(stderr, "fugue: listening on http://%s:%d (slots=%d, seqs=%d, kv=%d %s %s, prefix cache %s, preempt %s, max prompt=%d)\n",
                      args.host.c_str(), args.port, e.n_slots, engine.n_seqs(), engine.kv_capacity(), e.kv_unified ? "shared" : "split",
-                     e.kv_alloc == lantern::KvAlloc::kOptimistic ? "optimistic" : "conservative", e.prefix_cache ? "on" : "off",
+                     e.kv_alloc == fugue::KvAlloc::kOptimistic ? "optimistic" : "conservative", e.prefix_cache ? "on" : "off",
                      e.preempt ? "on" : "off", engine.max_prompt_tokens());
 
         while (g_signal == 0) {
@@ -208,15 +208,15 @@ int main(int argc, char ** argv) {
 
         // Order matters: the engine first gives every request a final event, then the server
         // lets handlers write it, and only then closes sockets.
-        std::fprintf(stderr, "lantern: shutting down\n");
+        std::fprintf(stderr, "fugue: shutting down\n");
         engine.stop();
         if (!server.wait_idle(std::chrono::seconds(3))) {
-            std::fprintf(stderr, "lantern: some responses did not finish in time\n");
+            std::fprintf(stderr, "fugue: some responses did not finish in time\n");
         }
         server.stop();
         http.join();
     } catch (const std::exception & e) {
-        std::fprintf(stderr, "lantern: %s\n", e.what());
+        std::fprintf(stderr, "fugue: %s\n", e.what());
         return 1;
     }
     return 0;

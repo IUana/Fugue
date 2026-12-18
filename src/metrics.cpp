@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace lantern {
+namespace fugue {
 
 namespace {
 
@@ -61,4 +61,4 @@ void prom_sample(std::string & out, const std::string & name, const std::string 
     out += " " + fmt_double(value) + "\n";
 }
 
-} // namespace lantern
+} // namespace fugue
