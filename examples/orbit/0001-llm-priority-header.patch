@@ -1,0 +1,24 @@
+--- a/myagent/llm.py
++++ b/myagent/llm.py
+@@ -34,7 +34,9 @@
+     """任何兼容 OpenAI Chat Completions 的服务（DeepSeek、Qwen、vLLM、Ollama...）。
+ 
+     prefix 决定读哪组环境变量：前台对话用 LLM_*，后台的记忆抽取、反思用 BG_LLM_*。
+-    BG_LLM_* 没配时回退到 LLM_*，所以只配一套也能跑。"""
++    BG_LLM_* 没配时回退到 LLM_*，所以只配一套也能跑。
++    {prefix}_PRIORITY（interactive / background）作为 X-Priority 头发给服务端：Lantern 按它调度，
++    其他 OpenAI 兼容服务会忽略这个头。"""
+ 
+     def __init__(self, model=None, api_key=None, base_url=None, *, prefix="LLM", context_window=128_000):
+         from openai import AsyncOpenAI
+@@ -42,7 +44,9 @@
+         def env(key):
+             return os.environ.get(f"{prefix}_{key}") or os.environ[f"LLM_{key}"]
+         self.model = model or env("MODEL_ID")
+-        self.client = AsyncOpenAI(api_key=api_key or env("API_KEY"), base_url=base_url or env("BASE_URL"))
++        priority = os.environ.get(f"{prefix}_PRIORITY")
++        self.client = AsyncOpenAI(api_key=api_key or env("API_KEY"), base_url=base_url or env("BASE_URL"),
++                                  default_headers={"X-Priority": priority} if priority else None)
+         self.context_window = context_window
+         self.on_usage = None             # callable(dict)：每次调用结束后报告 token 用量
+ 

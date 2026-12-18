@@ -1,0 +1,36 @@
+--- a/myagent/personal/memory/facts.py
++++ b/myagent/personal/memory/facts.py
+@@ -21,7 +21,7 @@
+ _NON_WORD = re.compile(r"[\W_]+")      # 核对原话时忽略空白和标点（含全角），同 /复盘 和决定的核对
+ QUOTE_MAX = 120
+ 
+-EXTRACT_PROMPT = """你是个人助理的记忆抽取器。今天是 {today}。
++EXTRACT_PROMPT = """你是个人助理的记忆抽取器。
+ 
+ <new_messages> 是用户刚说的话，只从这里抽取。<context> 是之前的几轮对话，只用来理解“那个”“它”指什么，不要从中抽取。
+ <existing> 是库里已有的相关记忆，只用来避免重复。
+@@ -35,9 +35,11 @@
+ - importance 1–10：1 是琐事；10 是会长期影响之后交流的事（截止日期、身份变化、强烈偏好）。
+ - quote：这条事实出自 <new_messages> 里用户的哪句话，原样摘抄一小段（不要改字、不要加时间戳，60 字以内）。
+ 
+-只输出 JSON：{{"facts": [{{"text": "...", "importance": 6, "quote": "..."}}]}}；没有值得记的就输出 {{"facts": []}}。"""
++只输出 JSON：{{"facts": [{{"text": "...", "importance": 6, "quote": "..."}}]}}；没有值得记的就输出 {{"facts": []}}。
+ 
+-UPDATE_PROMPT = """你在维护用户的长期记忆库。今天是 {today}。
++今天是 {today}。"""
++
++UPDATE_PROMPT = """你在维护用户的长期记忆库。
+ <existing> 是库里的相关记忆（编号: 内容），<new_facts> 是刚抽取的新事实（编号: 内容）。
+ 
+ 对每条新事实选一个操作：
+@@ -47,7 +49,9 @@
+ - NOOP：库里已经有等价的信息。
+ target 只能用 <existing> 里出现过的编号。
+ 
+-只输出 JSON：{{"ops": [{{"fact": 0, "op": "ADD"}}, {{"fact": 1, "op": "UPDATE", "target": 2, "text": "..."}}]}}"""
++只输出 JSON：{{"ops": [{{"fact": 0, "op": "ADD"}}, {{"fact": 1, "op": "UPDATE", "target": 2, "text": "..."}}]}}
++
++今天是 {today}。"""
+ 
+ 
+ def verified_quote(store, quote, user_texts) -> str | None:

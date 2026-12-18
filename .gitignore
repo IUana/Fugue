@@ -1,0 +1,8 @@
+/build/
+/models/
+*.gguf
+/results/
+compile_commands.json
+__pycache__/
+.vscode/
+.cache/

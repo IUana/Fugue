@@ -1,0 +1,32 @@
+In one short sentence: what is a KV cache?
+In one short sentence: what does a mutex protect?
+In one short sentence: why do CPUs have caches?
+In one short sentence: what is a hash table?
+In one short sentence: what is backpressure in a server?
+In one short sentence: what is quantization of a neural network?
+In one short sentence: what is a race condition?
+In one short sentence: what does TCP_NODELAY change?
+In one short sentence: what is a memory leak?
+In one short sentence: what is continuous batching?
+In one short sentence: what is a thread pool?
+In one short sentence: what is the difference between latency and throughput?
+In one short sentence: what is a page fault?
+In one short sentence: what is RAII in C++?
+In one short sentence: what is a priority queue?
+In one short sentence: what is head-of-line blocking?
+In one short sentence: what is an attention head?
+In one short sentence: what does a load balancer do?
+In one short sentence: what is a deadlock?
+In one short sentence: what is tokenization?
+In one short sentence: what is a condition variable?
+In one short sentence: what is speculative decoding?
+In one short sentence: what is a binary search?
+In one short sentence: what is a context switch?
+In one short sentence: what is a softmax?
+In one short sentence: what is an index in a database?
+In one short sentence: what is a bloom filter?
+In one short sentence: what is a ring buffer?
+In one short sentence: what is garbage collection?
+In one short sentence: what is a GPU warp?
+In one short sentence: what is an embedding?
+In one short sentence: what is rate limiting?
