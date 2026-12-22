@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Load generator for Fugue's streaming chat API. Standard library only.
+"""Load generator for streaming chat APIs: Fugue, vLLM and SGLang. Standard library only.
 
 Modes
   closed  --concurrency workers send requests back to back until --requests are done.
@@ -11,7 +11,15 @@ Modes
 Every mode can repeat --rounds times against the same server; the summary gives the
 median and the min..max range across rounds. TTFT is measured to the first non-empty
 content delta, ITL is the gap between consecutive content deltas of one request.
-Server counters (/metrics) are read before and after each round.
+Fugue's server counters (/metrics) are read before and after each round.
+
+Comparing servers
+  --server picks how the priority of a request is written; see PRIORITY below.
+  --no-priority leaves it out, for a server that runs without priority scheduling.
+  --idle-requests N measures foreground TTFT on the idle server first. The slowdown is
+  loaded p95 / idle p95, which takes out most of the difference in kernels and quantization.
+  Tokens are counted from the server's running usage when it sends one, because vLLM and
+  SGLang can put several tokens in one delta. ITL is then per delta, not per token.
 """
 
 import argparse
@@ -23,6 +31,15 @@ import sys
 import threading
 import time
 from urllib.parse import urlparse
+
+# How each server spells priority. vLLM: lower first. SGLang: higher first, and it preempts only
+# when the difference is larger than --priority-scheduling-preemption-threshold (default 10).
+PRIORITY = {
+    "fugue": {"interactive": "interactive", "background": "background"},
+    "vllm": {"interactive": 0, "background": 1},
+    "sglang": {"interactive": 100, "background": 0},
+}
+WARMUP_REQUESTS = 3  # sent before the idle measurement and not counted
 
 DEFAULT_PROMPT = "Explain in about 100 words why a KV cache speeds up autoregressive decoding."
 DEFAULT_BG_PROMPT = ("Summarize the following notes into a detailed report with sections and bullet points. "
@@ -38,18 +55,21 @@ def percentile(values, p):
 
 
 def stream_request(url, payload, timeout):
-    """Sends one streaming chat request. Returns a dict; token_times are perf_counter() values."""
+    """Sends one streaming chat request. Returns a dict; token_times are the perf_counter() values
+    of the content deltas and token_counts the number of tokens in each."""
     u = urlparse(url)
     conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
     t0 = time.perf_counter()
-    times, text = [], []
+    times, counts, text = [], [], []
+    seen = 0  # completion tokens reported so far
+    usage = {}
     try:
         conn.request("POST", "/v1/chat/completions", body=json.dumps(payload),
                      headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
         if resp.status != 200:
             return {"ok": False, "status": resp.status, "error": resp.read().decode(errors="replace")[:200],
-                    "t0": t0, "token_times": times}
+                    "t0": t0, "token_times": times, "token_counts": counts}
         final = None
         while True:
             line = resp.readline()
@@ -63,31 +83,39 @@ def stream_request(url, payload, timeout):
                 break
             obj = json.loads(data)
             if "error" in obj:
-                return {"ok": False, "status": 200, "error": obj["error"].get("message", ""), "t0": t0, "token_times": times}
+                return {"ok": False, "status": 200, "error": obj["error"].get("message", ""), "t0": t0, "token_times": times, "token_counts": counts}
+            if obj.get("usage"):
+                usage = obj["usage"]
+            if not obj["choices"]:
+                continue  # the usage chunk after the last delta
             choice = obj["choices"][0]
             content = choice["delta"].get("content")
             if content:
                 times.append(time.perf_counter())
                 text.append(content)
+                total = usage["completion_tokens"] if obj.get("usage") else seen + 1
+                counts.append(max(0, total - seen))
+                seen = max(seen, total)
             if choice.get("finish_reason"):
                 final = obj
         t_end = time.perf_counter()
     except Exception as e:  # noqa: BLE001 - a bench run should report, not crash
-        return {"ok": False, "status": None, "error": repr(e), "t0": t0, "token_times": times}
+        return {"ok": False, "status": None, "error": repr(e), "t0": t0, "token_times": times, "token_counts": counts}
     finally:
         conn.close()
 
     if final is None:
-        return {"ok": False, "status": 200, "error": "stream ended without finish_reason", "t0": t0, "token_times": times}
+        return {"ok": False, "status": 200, "error": "stream ended without finish_reason", "t0": t0, "token_times": times, "token_counts": counts}
     return {
         "ok": True,
         "t0": t0,
         "ttft_s": (times[0] if times else t_end) - t0,
         "total_s": t_end - t0,
         "token_times": times,
+        "token_counts": counts,
         "text": "".join(text),
         "finish_reason": final["choices"][0]["finish_reason"],
-        "usage": final.get("usage", {}),
+        "usage": usage,
         "server": final.get("timings", {}),
     }
 
@@ -98,6 +126,22 @@ def itl_gaps(results):
         t = r.get("token_times", [])
         gaps.extend(b - a for a, b in zip(t, t[1:]))
     return gaps
+
+
+def cached_tokens(usage):
+    # vLLM and SGLang send null here unless cache reporting is turned on
+    return (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+
+
+def model_id(url):
+    """The first model the server lists."""
+    u = urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=10)
+    try:
+        conn.request("GET", "/v1/models")
+        return json.loads(conn.getresponse().read())["data"][0]["id"]
+    finally:
+        conn.close()
 
 
 def read_metrics(url):
@@ -163,13 +207,20 @@ class GaugeSampler:
 
 def make_payload(args, prompt, priority, max_tokens, nonce=None):
     content = prompt if nonce is None else f"[request {nonce}] {prompt}"
-    return {
+    if args.no_think:
+        content += " /no_think"
+    payload = {
         "messages": [{"role": "user", "content": content}],
         "max_tokens": max_tokens,
         "temperature": args.temperature,
-        "priority": priority,
         "stream": True,
     }
+    if not args.no_priority:
+        payload["priority"] = PRIORITY[args.server][priority]
+    if args.server != "fugue":  # Fugue sends one token per delta and always reports usage at the end
+        payload["model"] = args.model
+        payload["stream_options"] = {"include_usage": True, "continuous_usage_stats": True}
+    return payload
 
 
 class Prompts:
@@ -220,6 +271,17 @@ def run_closed(args, prompts):
     return results, [], time.perf_counter() - t0
 
 
+def run_idle(args, prompts):
+    """Foreground requests one at a time on an otherwise idle server."""
+    results = []
+    for i in range(WARMUP_REQUESTS + args.idle_requests):
+        prompt, nonce = prompts.next()
+        r = stream_request(args.url, make_payload(args, prompt, args.priority, args.max_tokens, nonce), args.timeout)
+        if i >= WARMUP_REQUESTS:
+            results.append(r)
+    return results
+
+
 def run_mixed(args, prompts, bg_prompts):
     results, bg_results, lock = [], [], threading.Lock()
     stop_bg = threading.Event()
@@ -262,11 +324,16 @@ def run_mixed(args, prompts, bg_prompts):
         t.join()
 
     window = window_end - t0
-    bg_tokens = sum(1 for r in bg_results for ts in r.get("token_times", []) if t0 <= ts < window_end)
+    bg_tokens = sum(n for r in bg_results for ts, n in zip(r["token_times"], r["token_counts"]) if t0 <= ts < window_end)
     return results, bg_results, window, bg_tokens
 
 
-def summarize_round(args, results, bg_results, wall, bg_window_tokens, m0, m1, sampler):
+def length_share(results):
+    """Share of requests that ran to max_tokens. Below 1, servers may have done different amounts of work."""
+    return sum(r["finish_reason"] == "length" for r in results) / len(results) if results else float("nan")
+
+
+def summarize_round(args, results, bg_results, wall, bg_window_tokens, m0, m1, sampler, idle=()):
     ok = [r for r in results if r["ok"]]
     s = {
         "requests": len(results),
@@ -284,19 +351,33 @@ def summarize_round(args, results, bg_results, wall, bg_window_tokens, m0, m1, s
             "ttft_max": max(ttft),
             "itl_p50": percentile(gaps, 50), "itl_p95": percentile(gaps, 95), "itl_p99": percentile(gaps, 99),
             "itl_max": max(gaps) if gaps else float("nan"),
-            "queue_p50": percentile([r["server"].get("queue_ms", 0) for r in ok], 50),
-            "queue_p95": percentile([r["server"].get("queue_ms", 0) for r in ok], 95),
             "tok_s": completion / wall if wall > 0 else 0,
-            "decode_tps": statistics.mean([r["server"].get("decode_tokens_per_s", 0) for r in ok]),
             "prompt_tokens": sum(r["usage"].get("prompt_tokens", 0) for r in ok),
-            "cached_tokens": sum(r["usage"].get("prompt_tokens_details", {}).get("cached_tokens", 0) for r in ok),
+            "cached_tokens": sum(cached_tokens(r["usage"]) for r in ok),
+            "length_share": length_share(ok),
+            "tokens_per_delta": sum(sum(r["token_counts"]) for r in ok) / max(1, sum(len(r["token_counts"]) for r in ok)),
         })
+        if all(r["server"] for r in ok):  # only Fugue reports timings
+            s.update({
+                "queue_p50": percentile([r["server"].get("queue_ms", 0) for r in ok], 50),
+                "queue_p95": percentile([r["server"].get("queue_ms", 0) for r in ok], 95),
+                "decode_tps": statistics.mean([r["server"].get("decode_tokens_per_s", 0) for r in ok]),
+            })
+    idle_ok = [r["ttft_s"] * 1000 for r in idle if r["ok"]]
+    if idle:
+        s["idle_failed"] = len(idle) - len(idle_ok)
+    if idle_ok:
+        s.update({"idle_ttft_p50": percentile(idle_ok, 50), "idle_ttft_p95": percentile(idle_ok, 95)})
+        if ok:
+            s["slowdown_p95"] = s["ttft_p95"] / s["idle_ttft_p95"]
     if args.mode == "mixed":
         bg_ok = [r for r in bg_results if r["ok"]]
         s.update({
             "bg_requests": len(bg_results), "bg_ok": len(bg_ok),
             "bg_window_tok_s": bg_window_tokens / wall if wall > 0 else 0,
             "bg_itl_p95": percentile([g * 1000 for g in itl_gaps(bg_ok)], 95),
+            "bg_length_share": length_share(bg_ok),
+            "bg_errors": sorted({str(r.get("status")) + " " + r.get("error", "")[:80] for r in bg_results if not r["ok"]})[:3],
         })
     if m0 and m1:
         prompt = counter_delta(m0, m1, "fugue_prompt_tokens_total")
@@ -336,16 +417,23 @@ def print_summary(args, rounds):
     for r in rounds:
         for e in r["errors"]:
             print(f"  failed: {e}")
+        for e in r.get("bg_errors", []):
+            print(f"  background failed: {e}")
+        if r.get("idle_failed"):
+            print(f"  idle requests failed: {r['idle_failed']}")
 
     def line(label, key, unit="", digits=1):
         vals = [r[key] for r in rounds if key in r]
         if vals:
-            print(f"  {label:<22} {fmt_range(vals, digits)} {unit}")
+            print(f"  {label:<26} {fmt_range(vals, digits)} {unit}")
 
     print("median [min..max] across rounds")
     line("ttft p50", "ttft_p50", "ms")
     line("ttft p95", "ttft_p95", "ms")
     line("ttft p99", "ttft_p99", "ms")
+    line("idle ttft p50", "idle_ttft_p50", "ms")
+    line("idle ttft p95", "idle_ttft_p95", "ms")
+    line("slowdown (p95 / idle p95)", "slowdown_p95", "x", 2)
     line("itl p50", "itl_p50", "ms")
     line("itl p95", "itl_p95", "ms")
     line("itl p99", "itl_p99", "ms")
@@ -356,6 +444,9 @@ def print_summary(args, rounds):
     if args.mode == "mixed":
         line("bg throughput (window)", "bg_window_tok_s", "tok/s")
         line("bg itl p95", "bg_itl_p95", "ms")
+        line("bg ran to max_tokens", "bg_length_share", "", 2)
+    line("ran to max_tokens", "length_share", "", 2)
+    line("tokens per delta", "tokens_per_delta", "", 2)
     line("prefix hit (server)", "srv_prefix_hit", "", 3)
     line("preemptions", "srv_preemptions", "", 0)
     line("recomputed tokens", "srv_recomputed", "", 0)
@@ -367,6 +458,10 @@ def print_summary(args, rounds):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", default="http://127.0.0.1:8080")
+    ap.add_argument("--server", choices=sorted(PRIORITY), default="fugue")
+    ap.add_argument("--model", help="model name to send to vLLM or SGLang (default: the first one the server lists)")
+    ap.add_argument("--no-priority", action="store_true", help="do not send a priority; vLLM rejects one unless it runs with --scheduling-policy priority")
+    ap.add_argument("--no-think", action="store_true", help="append Qwen3's /no_think switch to every prompt, the same text for every server")
     ap.add_argument("--mode", choices=["closed", "mixed"], default="closed")
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("-n", "--requests", type=int, default=8, help="closed: requests per round")
@@ -384,10 +479,16 @@ def main():
     ap.add_argument("--bg-concurrency", type=int, default=0, help="mixed: background workers")
     ap.add_argument("--bg-max-tokens", type=int, default=256)
     ap.add_argument("--bg-warmup", type=float, default=2.0, help="mixed: seconds of background load before the window")
+    ap.add_argument("--idle-requests", type=int, default=0, help="mixed: first send this many foreground requests one by one to the idle server")
     ap.add_argument("--sample-metrics", action="store_true", help="poll /metrics during the run for mean KV and slot use")
     ap.add_argument("--label", default="", help="free text stored with --out records")
     ap.add_argument("--out", help="append one JSON line per round to this file")
     args = ap.parse_args()
+    if args.server != "fugue" and not args.model:
+        args.model = model_id(args.url)
+    fugue = args.server == "fugue"
+    if args.sample_metrics and not fugue:
+        ap.error("--sample-metrics reads Fugue's gauges, it does not work with other servers")
 
     prompts = Prompts(args, DEFAULT_PROMPT)
     bg_args = argparse.Namespace(**{**vars(args), "prompt_list": None, "prompt_file": None})
@@ -395,7 +496,8 @@ def main():
 
     rounds = []
     for _ in range(args.rounds):
-        m0 = read_metrics(args.url)
+        idle = run_idle(args, prompts) if args.mode == "mixed" and args.idle_requests else []
+        m0 = read_metrics(args.url) if fugue else {}
         sampler = GaugeSampler(args.url) if args.sample_metrics else None
         if sampler:
             sampler.__enter__()
@@ -408,15 +510,17 @@ def main():
         finally:
             if sampler:
                 sampler.__exit__(None, None, None)
-        m1 = read_metrics(args.url)
-        s = summarize_round(args, results, bg_results, wall, bg_tokens, m0, m1, sampler)
+        m1 = read_metrics(args.url) if fugue else {}
+        s = summarize_round(args, results, bg_results, wall, bg_tokens, m0, m1, sampler, idle)
         rounds.append(s)
         if args.out:
             with open(args.out, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"label": args.label, "mode": args.mode, **s}) + "\n")
+                f.write(json.dumps({"label": args.label, "server": args.server, "mode": args.mode, **s}) + "\n")
 
     print_summary(args, rounds)
-    return 0 if all(r["ok"] for r in rounds) else 1
+    # a failed background or idle request means the load was not what the numbers claim
+    bad = any(not r["ok"] or r.get("idle_failed") or r.get("bg_ok", 0) < r.get("bg_requests", 0) for r in rounds)
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
