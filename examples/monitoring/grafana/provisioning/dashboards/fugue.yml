@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: fugue
+    type: file
+    allowUiUpdates: false
+    options:
+      path: $FUGUE_MONITORING_DIR/grafana/dashboards # set by run.sh

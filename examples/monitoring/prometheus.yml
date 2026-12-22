@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 2s # short, so a demo of a minute or two still gives readable curves
+
+scrape_configs:
+  - job_name: fugue
+    static_configs:
+      - targets: ["127.0.0.1:8080"]

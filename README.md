@@ -52,6 +52,7 @@ bench/bench.py        压测：closed / mixed（固定窗口）两种模式，�
 bench/agent_workload.py  按 Orbit 结构构造的 Agent 负载：多轮对话 + 四类后台 JSON 任务
 bench/run_experiments.sh 指标 ①–⑤ 的完整实验，结果写到 results/
 examples/orbit/       Orbit 接入说明和补丁
+examples/monitoring/  Prometheus + Grafana 配置
 scripts/download_model.sh
 third_party/llama.cpp submodule（同时提供 cpp-httplib 和 nlohmann/json）
 ```
@@ -123,6 +124,7 @@ python3 bench/bench.py --mode mixed --bg-concurrency 6 --bg-max-tokens 128 --fg-
 - 数据来自 `/dashboard/state`（JSON）。它只返回请求编号、token 数和时间，**不返回 prompt 或回答的内容**。
 - 引擎线程在每个 step 前后各发布一次快照，HTTP 线程只读快照。事件存在 1024 条的环形日志里，页面用 `?since=<事件编号>` 增量读取，所以两次刷新之间的抢占不会漏掉。
 - 接口没有鉴权。默认只监听 127.0.0.1；用 `--host` 对外监听时要自己加访问控制。
+- 想看一段时间内的趋势，用 `examples/monitoring/` 里的 Grafana 配置。
 
 响应的 `usage.prompt_tokens_details.cached_tokens` 是这次命中前缀缓存的 prompt token 数（和 OpenAI 的字段一致）；`timings` 里另有 `preemptions`、`recomputed_tokens`。
 
