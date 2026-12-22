@@ -180,6 +180,59 @@ void test_preemption(bool keep_kv) {
     }
 }
 
+// The dashboard rebuilds the slot timeline from events, so they must tell the whole story of a preemption.
+void test_state_and_events() {
+    auto cfg     = base_config();
+    cfg.n_slots  = 1;
+    cfg.preempt  = true;
+    cfg.aging_ms = 60000;
+    Engine e(cfg);
+    CHECK(e.state(0).slots.size() == 1 && !e.state(0).slots[0].busy); // before the first request
+    e.start();
+
+    auto bg = make(e, "", kCount, 64, Priority::kBackground);
+    auto fg = make(e, kSystem, "Say hello.", 16);
+    bg->id  = 1;
+    fg->id  = 2;
+    CHECK(e.submit(bg) == SubmitResult::kOk);
+    Result bg_out, fg_out;
+    read(*bg, bg_out, 8);
+    CHECK(e.submit(fg) == SubmitResult::kOk);
+    read(*fg, fg_out, 1); // the interactive request holds the slot, the background one waits
+
+    const auto mid = e.state(0);
+    CHECK(mid.slots[0].busy && mid.slots[0].req == 2);
+    CHECK(mid.queue.size() == 1 && mid.queue[0].req == 1 && mid.queue[0].generated >= 8 && mid.queue[0].preemptions == 1);
+    int parked = 0;
+    for (const auto & q : mid.seqs) {
+        parked += !q.owned && q.last_req == 1 ? q.tokens : 0;
+    }
+    CHECK(parked > 0);
+
+    read(*fg, fg_out);
+    read(*bg, bg_out);
+    e.stop();
+
+    const auto st = e.state(0);
+    using K       = EngineEvent::Kind;
+    std::vector<std::pair<K, uint64_t>> got;
+    for (const auto & ev : st.events) {
+        got.push_back({ev.kind, ev.req});
+        CHECK(ev.slot == 0);
+        if (ev.kind == K::kPreempt) {
+            CHECK(ev.by == 2 && ev.tokens == parked);
+        } else if (ev.kind == K::kResume) {
+            CHECK(ev.redo == 0 && ev.tokens == parked);
+        }
+    }
+    CHECK((got == std::vector<std::pair<K, uint64_t>>{
+                      {K::kAdmit, 1}, {K::kFirstToken, 1}, {K::kPreempt, 1}, {K::kAdmit, 2}, {K::kFirstToken, 2},
+                      {K::kFinish, 2}, {K::kResume, 1}, {K::kFinish, 1}}));
+    CHECK(st.tokens_out[0] == static_cast<uint64_t>(fg_out.last.timings.completion_tokens));
+    CHECK(st.tokens_out[1] == static_cast<uint64_t>(bg_out.last.timings.completion_tokens));
+    CHECK(!st.slots[0].busy && st.queue.empty());
+}
+
 // KV for about two full requests, four slots: optimistic booking admits all four and preempts as they grow.
 void test_optimistic_under_pressure() {
     auto cfg     = base_config();
@@ -264,6 +317,8 @@ int main() {
     test_preemption(true);
     std::puts("preemption, recompute");
     test_preemption(false);
+    std::puts("state and events");
+    test_state_and_events();
     std::puts("optimistic_under_pressure");
     test_optimistic_under_pressure();
     std::puts("json_mode");

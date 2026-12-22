@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fugue 看板</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f7f7f4; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.10);
+  --interactive: #257de0; --background: #f47230; --parked: #00b894; --cached: #a9adb3; --track: #efefec;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10);
+    --interactive: #338ced; --background: #e76624; --parked: #00a888; --cached: #6b7077; --track: #262626;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 32px; display: grid; gap: 16px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+h1 { font-size: 20px; margin: 0; font-weight: 650; }
+h2 { font-size: 14px; margin: 0; font-weight: 600; }
+.sub { color: var(--ink2); }
+#status { margin-left: auto; }
+#status.down { color: var(--ink); font-weight: 600; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+.head { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; margin-bottom: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink2); font-size: 12px; margin-left: auto; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sw { width: 10px; height: 10px; border-radius: 3px; flex: none; display: inline-block; }
+.sw.light { opacity: .4; }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.tile .v { font-size: 30px; line-height: 1.25; font-weight: 600; }
+.tile .v small { font-size: 14px; font-weight: 400; color: var(--ink2); margin-left: 3px; }
+.tile .d { color: var(--ink2); font-size: 12px; }
+canvas { display: block; width: 100%; }
+#kv { display: flex; height: 28px; gap: 2px; background: var(--track); border-radius: 4px; overflow: hidden; }
+#kv div { position: relative; border-radius: 4px; overflow: hidden; flex: none; min-width: 2px; }
+#kv i { position: absolute; inset: 0; opacity: .4; }
+#kv b { position: absolute; inset: 0 auto 0 0; }
+.two { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; }
+.scroll { height: 264px; overflow-y: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 400; color: var(--ink2); font-size: 12px; position: sticky; top: 0; background: var(--surface); }
+th, td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+td:last-child { white-space: normal; }
+.num { text-align: right; padding-right: 16px; }
+.who { display: inline-flex; align-items: center; gap: 6px; }
+tr.key td { font-weight: 600; }
+.empty { color: var(--ink2); padding: 12px 0; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.14); display: none; z-index: 2; max-width: 300px; }
+#tip strong { display: block; font-size: 13px; }
+@media (max-width: 860px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .two { grid-template-columns: minmax(0, 1fr); } main { padding: 14px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Fugue</h1>
+    <span id="model"></span>
+    <span class="sub" id="config"></span>
+    <span class="sub" id="status" role="status">连接中</span>
+  </header>
+
+  <section class="tiles" aria-label="关键指标">
+    <div class="card tile"><div class="sub">交互请求 TTFT p95</div><div class="v" id="ttft">–</div><div class="d" id="ttft-d"></div></div>
+    <div class="card tile"><div class="sub">生成速度</div><div class="v" id="tps">–</div><div class="d" id="tps-d"></div></div>
+    <div class="card tile"><div class="sub">前缀命中率</div><div class="v" id="hit">–</div><div class="d" id="hit-d"></div></div>
+    <div class="card tile"><div class="sub">抢占次数</div><div class="v" id="pre">–</div><div class="d" id="pre-d"></div></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Slot 时间线</h2><span class="sub">最近 30 秒</span>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--interactive)"></i>交互</span>
+        <span><i class="sw" style="background:var(--background)"></i>后台</span>
+        <span><i class="sw light" style="background:var(--ink2)"></i>浅色：等首个 token</span>
+        <span><svg width="10" height="10" aria-hidden="true"><path d="M1 1h8L5 9z" fill="var(--ink)"/></svg>被抢占</span>
+      </div>
+    </div>
+    <canvas id="tl" role="img" aria-label="每个 slot 最近 30 秒运行的请求，内容与下方调度事件表一致"></canvas>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>KV 池</h2><span class="sub" id="kv-d"></span>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--interactive)"></i>交互</span>
+        <span><i class="sw" style="background:var(--background)"></i>后台</span>
+        <span><i class="sw light" style="background:var(--ink2)"></i>浅色：已预留未使用</span>
+        <span><i class="sw" style="background:var(--parked)"></i>被抢占请求停放的 KV</span>
+        <span><i class="sw" style="background:var(--cached)"></i>缓存前缀</span>
+      </div>
+    </div>
+    <div id="kv" role="img" aria-label="KV 池占用"></div>
+  </section>
+
+  <div class="two">
+    <section class="card">
+      <div class="head"><h2>等待队列</h2><span class="sub" id="q-d"></span></div>
+      <div class="scroll" tabindex="0" aria-label="等待队列"><table><thead><tr><th>请求</th><th class="num">已等待</th><th>状态</th></tr></thead><tbody id="q"></tbody></table><div class="empty" id="q-empty">没有请求在等待</div></div>
+    </section>
+    <section class="card">
+      <div class="head"><h2>调度事件</h2><span class="sub">最新在上</span></div>
+      <div class="scroll" tabindex="0" aria-label="调度事件"><table><thead><tr><th class="num">时间</th><th>请求</th><th>发生了什么</th></tr></thead><tbody id="ev"></tbody></table><div class="empty" id="ev-empty">还没有请求。向 /v1/chat/completions 发一个试试</div></div>
+    </section>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script>
+'use strict';
+const POLL_MS = 200, WINDOW_MS = 30000, KEEP_MS = 65000, STAT_MS = 60000, RATE_MS = 5000;
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const name = p => p === 'interactive' ? '交互' : '后台';
+const fmtMs = v => v < 1000 ? Math.round(v) + ' ms' : (v / 1000).toFixed(v < 10000 ? 2 : 1) + ' s';
+const fmtN = v => Math.round(v).toLocaleString('en-US');
+
+let st = null, boot = null, since = 0, clockOff = 0;
+let segs = [];        // {slot, req, priority, t0, tFirst, t1, end, by, resumed}
+let open = new Map(); // slot -> running segment
+let started = new Set(); // requests that have their first token
+let ttfts = [], rates = [], log = [];
+let pointer = null;
+
+function reset() { since = 0; segs = []; open = new Map(); started = new Set(); ttfts = []; rates = []; log = []; $('ev').replaceChildren(); }
+
+function begin(slot, req, priority, t, resumed, hasToken) {
+  close(slot, t, 'unknown');
+  const s = { slot, req, priority, t0: t, tFirst: hasToken ? t : null, t1: null, end: null, by: 0, resumed };
+  segs.push(s); open.set(slot, s);
+}
+function close(slot, t, end, by) {
+  const s = open.get(slot);
+  if (!s) return;
+  s.t1 = t; s.end = end; s.by = by || 0; open.delete(slot);
+}
+
+function describe(e) {
+  switch (e.kind) {
+    case 'admit': return `进入 slot ${e.slot}，排队 ${fmtMs(e.queue_ms)}` + (e.tokens ? `，复用 ${fmtN(e.tokens)} token 前缀` : '');
+    case 'resume': return `在 slot ${e.slot} 恢复，` + (e.redo ? `重算 ${fmtN(e.redo)} token` : 'KV 还在，无需重算');
+    case 'preempt': return `被 #${e.by} 抢占，让出 slot ${e.slot}，` + (st.config.prefix_cache ? `停放 ${fmtN(e.tokens)} token 的 KV` : `丢弃 ${fmtN(e.tokens)} token 的 KV`);
+    case 'evict': return `留下的 KV 被淘汰，释放 ${fmtN(e.tokens)} token`;
+    case 'finish': return ({ stop: '完成', length: '达到长度上限', cancelled: '已取消', error: '出错' })[e.reason] + `，生成 ${fmtN(e.tokens)} token`;
+  }
+  return '';
+}
+
+function apply(e) {
+  since = e.id;
+  if (e.kind === 'admit' || e.kind === 'resume') begin(e.slot, e.req, e.priority, e.t_ms, e.kind === 'resume', started.has(e.req));
+  else if (e.kind === 'first_token') {
+    const s = open.get(e.slot);
+    if (s && s.req === e.req) s.tFirst = e.t_ms;
+    started.add(e.req);
+    if (e.priority === 'interactive') ttfts.push([e.t_ms, e.ttft_ms]);
+    return;
+  }
+  else if (e.kind === 'preempt') close(e.slot, e.t_ms, 'preempt', e.by);
+  else if (e.kind === 'finish') { started.delete(e.req); if (e.slot >= 0) close(e.slot, e.t_ms, e.reason); }
+  log.push(e);
+}
+
+function who(req, priority) {
+  const w = el('span', 'who');
+  const d = el('i', 'sw'); d.style.background = priority ? `var(--${priority})` : 'var(--cached)';
+  w.append(d, `${priority ? name(priority) : '缓存'} #${req}`);
+  return w;
+}
+
+function percentile(a, p) { // linear interpolation, same as bench.py
+  const s = [...a].sort((x, y) => x - y), k = (s.length - 1) * p, i = Math.floor(k);
+  return s[i] + (s[Math.min(i + 1, s.length - 1)] - s[i]) * (k - i);
+}
+
+function setValue(id, v, unit) { $(id).replaceChildren(v, el('small', '', unit)); }
+
+function render(fresh) {
+  const now = st.now_ms, c = st.config, t = st.totals;
+  $('model').textContent = st.model;
+  $('config').textContent = [`${c.slots} 个 slot`, c.reserved ? `预留 ${c.reserved} 个给交互` : null, `抢占${c.preempt ? '开' : '关'}`,
+    `前缀缓存${c.prefix_cache ? '开' : '关'}`, `KV ${c.kv_optimistic ? '乐观' : '保守'}分配`, `prefill 每步 ≤ ${c.prefill_chunk}`].filter(Boolean).join(' · ');
+
+  ttfts = ttfts.filter(x => x[0] > now - STAT_MS);
+  if (ttfts.length) {
+    const v = ttfts.map(x => x[1]), p95 = percentile(v, .95);
+    if (p95 < 1000) setValue('ttft', Math.round(p95), 'ms'); else setValue('ttft', (p95 / 1000).toFixed(2), 's');
+    $('ttft-d').textContent = `p50 ${fmtMs(percentile(v, .5))}，最近 60 秒 ${v.length} 个请求`;
+  } else { $('ttft').textContent = '–'; $('ttft-d').textContent = '最近 60 秒没有交互请求'; }
+
+  rates.push([now, t.tokens_interactive, t.tokens_background]);
+  while (rates.length > 2 && rates[1][0] < now - RATE_MS) rates.shift();
+  const r0 = rates[0], dt = (now - r0[0]) / 1000;
+  const ri = dt > 0 ? (t.tokens_interactive - r0[1]) / dt : 0, rb = dt > 0 ? (t.tokens_background - r0[2]) / dt : 0;
+  setValue('tps', fmtN(ri + rb), 'tok/s');
+  $('tps-d').textContent = `交互 ${fmtN(ri)}，后台 ${fmtN(rb)}（最近 5 秒）`;
+
+  if (t.prompt_tokens) setValue('hit', (100 * t.cached_tokens / t.prompt_tokens).toFixed(1), '%'); else $('hit').textContent = '–';
+  $('hit-d').textContent = `启动以来复用 ${fmtN(t.cached_tokens)} / ${fmtN(t.prompt_tokens)} token`;
+  setValue('pre', fmtN(t.preemptions), '次');
+  $('pre-d').textContent = `启动以来，因此重算 ${fmtN(t.recomputed_tokens)} token`;
+
+  renderKv(); renderQueue(); renderLog(fresh);
+}
+
+let kvTips = [];
+function renderKv() {
+  const cap = st.config.kv_capacity, waiting = new Map(st.queue.map(q => [q.req, q])), parts = [];
+  st.slots.forEach((s, i) => { if (s) parts.push({ size: s.booked, used: st.seqs[s.seq].tokens, color: s.priority,
+    title: `${name(s.priority)} #${s.req}，slot ${i}`, text: `已用 ${fmtN(Math.min(st.seqs[s.seq].tokens, s.booked))} / 预留 ${fmtN(s.booked)} token` }); });
+  const idle = st.seqs.filter(q => !q.owned && q.tokens > 0).map(q => {
+    const w = waiting.get(q.last_req), parked = !!(w && w.preemptions > 0);
+    return { size: q.tokens, used: q.tokens, parked, color: parked ? 'parked' : 'cached',
+      title: parked ? `#${q.last_req} 停放的 KV` : `#${q.last_req} 留下的缓存前缀`, text: `${fmtN(q.tokens)} token，` + (parked ? '恢复时直接复用' : '可被后续请求复用') };
+  }).sort((a, b) => b.parked - a.parked);
+  parts.push(...idle);
+  const box = $('kv');
+  while (box.children.length > parts.length) box.lastChild.remove();
+  while (box.children.length < parts.length) { const d = el('div'); d.append(el('i'), el('b')); box.append(d); }
+  parts.forEach((p, i) => {
+    const d = box.children[i], col = `var(--${p.color})`;
+    d.style.width = `calc(${100 * p.size / cap}% - 2px)`;
+    d.children[0].style.background = d.children[1].style.background = col;
+    d.children[1].style.width = p.size ? `${Math.min(100, 100 * p.used / p.size)}%` : '0';
+  });
+  kvTips = parts;
+  const sum = parts.reduce((n, p) => n + p.size, 0), parked = idle.filter(p => p.parked);
+  $('kv-d').textContent = `已占 ${fmtN(sum)} / ${fmtN(cap)} token` + (parked.length ? `，停放 ${parked.length} 个被抢占的请求` : '');
+}
+
+function renderQueue() {
+  const rows = st.queue.slice(0, 50).map(q => {
+    const tr = el('tr'), a = el('td'); a.append(who(q.req, q.priority));
+    tr.append(a, el('td', 'num', fmtMs(st.now_ms - q.submit_ms)), el('td', '', q.preemptions ? `被抢占 ${q.preemptions} 次，已生成 ${fmtN(q.generated)} token` : `新请求，prompt ${fmtN(q.prompt)} token`));
+    return tr;
+  });
+  $('q').replaceChildren(...rows);
+  $('q-empty').style.display = rows.length ? 'none' : '';
+  const nb = st.queue.filter(q => q.priority === 'background').length;
+  $('q-d').textContent = st.queue.length ? `交互 ${st.queue.length - nb}，后台 ${nb}` : '';
+}
+
+function renderLog(fresh) {
+  if (log.length > 200) log = log.slice(-200);
+  const body = $('ev');
+  if (fresh) {
+    body.replaceChildren(...log.slice().reverse().map(e => {
+      const tr = el('tr', e.kind === 'preempt' || e.kind === 'resume' ? 'key' : ''), a = el('td');
+      a.append(who(e.req, e.kind === 'evict' ? null : e.priority));
+      tr.append(el('td', 'num', (e.t_ms / 1000).toFixed(1) + ' s'), a, el('td', '', describe(e)));
+      return tr;
+    }));
+  }
+  $('ev-empty').style.display = log.length ? 'none' : '';
+}
+
+// ---- timeline ----
+const cv = $('tl'), g = cv.getContext('2d');
+const ROW = 32, BAR = 22, LEFT = 52, RIGHT = 8, AXIS = 22;
+let hits = [];
+let css = {};
+function readCss() { const s = getComputedStyle(document.documentElement); for (const k of ['surface', 'ink', 'ink2', 'grid', 'axis', 'interactive', 'background']) css[k] = s.getPropertyValue('--' + k).trim(); }
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readCss);
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!st) return;
+  const n = st.config.slots, w = cv.clientWidth, h = n * ROW + AXIS, dpr = devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.height = h + 'px'; }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const now = online ? performance.now() + clockOff : st.now_ms, plot = w - LEFT - RIGHT;
+  const x = t => LEFT + plot * (1 - (now - t) / WINDOW_MS);
+  g.font = '12px system-ui, "Segoe UI", "Microsoft YaHei", sans-serif'; g.textBaseline = 'middle';
+
+  g.lineWidth = 1;
+  for (let s = 0; s <= 30; s += 5) {
+    const gx = Math.round(x(now - s * 1000)) - .5;
+    g.strokeStyle = css.grid; g.beginPath(); g.moveTo(gx, 0); g.lineTo(gx, n * ROW); g.stroke();
+    g.fillStyle = css.ink2; g.textAlign = s === 0 ? 'right' : 'center';
+    g.fillText(s === 0 ? '现在' : `${s} 秒前`, s === 0 ? w - RIGHT : Math.max(gx, LEFT), n * ROW + 13);
+  }
+  g.textAlign = 'left';
+  for (let i = 0; i < n; ++i) { g.fillStyle = css.ink2; g.fillText(`slot ${i}`, 0, i * ROW + ROW / 2); }
+
+  segs = segs.filter(s => s.t1 === null || s.t1 > now - KEEP_MS);
+  hits = [];
+  let hot = null;
+  const boxes = [];
+  for (const s of segs) {
+    const a = Math.max(LEFT, x(s.t0)), b = Math.min(w - RIGHT, x(s.t1 === null ? now : s.t1));
+    if (b < LEFT) continue;
+    const y = s.slot * ROW + (ROW - BAR) / 2, box = { s, a, b: Math.max(a + 2, b - 2), y };
+    boxes.push(box); hits.push(box);
+    if (pointer && pointer.x >= a - 3 && pointer.x <= b + 1 && pointer.y >= s.slot * ROW && pointer.y < (s.slot + 1) * ROW) hot = box;
+  }
+  for (const { s, a, b, y } of boxes) {
+    const dim = hot && hot.s.req !== s.req ? .25 : 1;
+    const m = s.tFirst === null ? b : Math.min(b, Math.max(a, x(s.tFirst)));
+    g.fillStyle = css[s.priority];
+    g.save(); g.beginPath(); g.roundRect(a, y, b - a, BAR, Math.min(4, (b - a) / 2)); g.clip();
+    g.globalAlpha = .4 * dim; g.fillRect(a, y, m - a, BAR);
+    g.globalAlpha = dim; g.fillRect(m, y, b - m, BAR);
+    g.restore();
+    const label = `#${s.req}`, lw = g.measureText(label).width;
+    if (b - m > lw + 14) { g.globalAlpha = dim; g.fillStyle = '#fff'; g.fillText(label, m + 6, y + BAR / 2 + 1); }
+    if (s.end === 'preempt') { g.globalAlpha = dim; g.fillStyle = css.ink; g.beginPath(); g.moveTo(b - 5, y - 4); g.lineTo(b + 5, y - 4); g.lineTo(b, y + 4); g.closePath(); g.fill(); }
+    g.globalAlpha = 1;
+  }
+  if (pointer) showSegTip(hot, now);
+}
+
+function tip(x, y, title, lines) {
+  const t = $('tip');
+  t.replaceChildren(el('strong', '', title), ...lines.map(l => el('div', '', l)));
+  t.style.display = 'block';
+  t.style.left = Math.max(8, Math.min(x + 14, innerWidth - t.offsetWidth - 8)) + 'px';
+  t.style.top = (y + 18 + t.offsetHeight > innerHeight ? y - t.offsetHeight - 10 : y + 18) + 'px';
+}
+function showSegTip(hot, now) {
+  if (!hot) { $('tip').style.display = 'none'; return; }
+  const s = hot.s, lines = [`slot ${s.slot}，本段运行 ${fmtMs((s.t1 === null ? now : s.t1) - s.t0)}`];
+  if (s.resumed) lines.push('抢占后恢复的一段');
+  else if (s.tFirst !== null) lines.push(`进入 slot 到首个 token：${fmtMs(s.tFirst - s.t0)}`);
+  if (s.end === 'preempt') lines.push(`被 #${s.by} 抢占`);
+  else if (s.t1 === null) lines.push('正在运行');
+  const parts = segs.filter(o => o.req === s.req).length;
+  if (parts > 1) lines.push(`同一请求共 ${parts} 段，已高亮`);
+  tip(pointer.cx, pointer.cy, `${name(s.priority)} #${s.req}`, lines);
+}
+cv.addEventListener('pointermove', e => { const r = cv.getBoundingClientRect(); pointer = { x: e.clientX - r.left, y: e.clientY - r.top, cx: e.clientX, cy: e.clientY }; });
+cv.addEventListener('pointerleave', () => { pointer = null; $('tip').style.display = 'none'; });
+$('kv').addEventListener('pointermove', e => {
+  const i = [...$('kv').children].indexOf(e.target.closest('#kv > div'));
+  if (i < 0) { tip(e.clientX, e.clientY, '空闲', [`${fmtN(Math.max(0, st.config.kv_capacity - kvTips.reduce((n, p) => n + p.size, 0)))} token`]); return; }
+  tip(e.clientX, e.clientY, kvTips[i].title, [kvTips[i].text]);
+});
+$('kv').addEventListener('pointerleave', () => { $('tip').style.display = 'none'; });
+
+// ---- polling ----
+let online = false;
+async function poll() {
+  try {
+    const r = await fetch(`/dashboard/state?since=${since}`, { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error(r.status);
+    let next = await r.json();
+    if (boot !== null && next.boot !== boot) { // the server restarted: event ids start again
+      boot = null; reset();
+      return void setTimeout(poll, 0);
+    }
+    const off = next.now_ms - performance.now();
+    clockOff = boot === null || Math.abs(off - clockOff) > 500 ? off : clockOff + (off - clockOff) * .1;
+    boot = next.boot; st = next; online = true;
+    st.events.forEach(apply);
+    // a request admitted before the oldest event we could still read
+    st.slots.forEach((s, i) => { if (s && !open.has(i) && !st.events.some(e => e.slot === i)) { begin(i, s.req, s.priority, s.admit_ms, s.preemptions > 0, s.generated > 0); if (s.generated) started.add(s.req); } });
+    $('status').textContent = '实时'; $('status').className = 'sub';
+    render(st.events.some(e => e.kind !== 'first_token') || !$('ev').children.length);
+  } catch (err) {
+    online = false;
+    $('status').textContent = '连接断开，正在重试'; $('status').className = 'down';
+  }
+  setTimeout(poll, POLL_MS);
+}
+readCss(); poll(); requestAnimationFrame(draw);
+</script>
+</body>
+</html>

@@ -40,8 +40,10 @@ src/
   request_queue.h     两级优先级 + 老化的有界队列：pop_next、peek_next、requeue
   request.h           Request（含跨抢占保留的 GenState）、Event、TokenChannel
   metrics.h/.cpp      Prometheus 直方图与文本格式
+  engine_state.h      看板用的状态快照和调度事件日志（只含编号、token 数和时间）
+  web/dashboard.html  看板页面，构建时编进二进制
   tokenizer.h/.cpp    chat template + 分词，只读，可多线程调用
-  http_server.h/.cpp  /v1/chat/completions、/v1/models、/healthz、/metrics
+  http_server.h/.cpp  /v1/chat/completions、/v1/models、/healthz、/metrics、/dashboard
   llama_handles.h     unique_ptr + 自定义 deleter 的 RAII 封装
   utf8.h              按完整 UTF-8 字符切分 token 片段
 tests/test_basics.cpp 队列调度规则、通道、UTF-8、直方图格式（不需要模型）
@@ -108,6 +110,19 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 curl http://127.0.0.1:8080/healthz    # 简要状态
 curl http://127.0.0.1:8080/metrics    # Prometheus 指标
 ```
+
+### 看板
+
+服务起来后，用浏览器打开 `http://127.0.0.1:8080/dashboard`。页面显示每个 slot 最近 30 秒跑了哪些请求、KV 池由谁占用、等待队列和调度事件（准入、抢占、恢复、淘汰）。想看到抢占，可以这样演示：
+
+```bash
+~/build/fugue/release/fugue -m models/qwen2.5-0.5b-instruct-q4_k_m.gguf -t 8 --slots 4 --reserved 0 --prefill-chunk 64 --preempt
+python3 bench/bench.py --mode mixed --bg-concurrency 6 --bg-max-tokens 128 --fg-requests 60 --fg-interval 2.5 --max-tokens 32 --unique
+```
+
+- 数据来自 `/dashboard/state`（JSON）。它只返回请求编号、token 数和时间，**不返回 prompt 或回答的内容**。
+- 引擎线程在每个 step 前后各发布一次快照，HTTP 线程只读快照。事件存在 1024 条的环形日志里，页面用 `?since=<事件编号>` 增量读取，所以两次刷新之间的抢占不会漏掉。
+- 接口没有鉴权。默认只监听 127.0.0.1；用 `--host` 对外监听时要自己加访问控制。
 
 响应的 `usage.prompt_tokens_details.cached_tokens` 是这次命中前缀缓存的 prompt token 数（和 OpenAI 的字段一致）；`timings` 里另有 `preemptions`、`recomputed_tokens`。
 

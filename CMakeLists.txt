@@ -62,7 +62,13 @@ target_link_libraries(fugue_httplib PUBLIC Threads::Threads)
 
 set(FUGUE_WARNINGS -Wall -Wextra -Wpedantic -Wshadow)
 
+# The dashboard page is compiled into the binary, so the server needs no files at run time.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/web/dashboard.html)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/src/web/dashboard.html FUGUE_DASHBOARD_HTML)
+configure_file(src/web/dashboard.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/dashboard.cpp @ONLY)
+
 add_library(fugue_core STATIC
+    ${CMAKE_CURRENT_BINARY_DIR}/dashboard.cpp
     src/engine.cpp
     src/http_server.cpp
     src/metrics.cpp

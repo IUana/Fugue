@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine_state.h"
 #include "request.h"
 
 #include <algorithm>
@@ -107,6 +108,24 @@ public:
             }
             q->clear();
         }
+        return out;
+    }
+
+    // Every waiting request in queue order, for the dashboard. Reading `gen` is safe here: the
+    // engine changes it only before requeue() or after pop_next(), and both take mu_.
+    std::vector<QueueView> views() const {
+        std::vector<QueueView> out;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            out.reserve(interactive_.size() + background_.size());
+            for (const auto * q : {&interactive_, &background_}) {
+                for (const auto & r : *q) {
+                    out.push_back({r->id, r->priority, static_cast<int>(r->prompt.size()), static_cast<int>(r->gen.generated.size()),
+                                   r->gen.tm.preemptions, r->t_submit, vtime(*r)});
+                }
+            }
+        }
+        std::stable_sort(out.begin(), out.end(), [](const QueueView & a, const QueueView & b) { return a.t_virtual < b.t_virtual; });
         return out;
     }
 

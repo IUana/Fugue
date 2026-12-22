@@ -259,6 +259,41 @@ void test_peek_matches_pop() {
     CHECK(q.pop_next(true, kAlwaysFits)->id == 2);
 }
 
+void test_views_match_pop_order() {
+    RequestQueue q(8, 1000ms);
+    const auto   t0        = Clock::now();
+    auto         preempted = make_req(Priority::kBackground, 1, t0, 5);
+    preempted->gen.generated     = {7, 8};
+    preempted->gen.tm.preemptions = 1;
+    q.try_push(make_req(Priority::kBackground, 2, t0 + 100ms));
+    q.try_push(make_req(Priority::kInteractive, 3, t0 + 500ms));
+    q.try_push(make_req(Priority::kInteractive, 4, t0 + 2000ms)); // later than both background requests plus aging
+    q.requeue(preempted);
+
+    const auto views = q.views();
+    CHECK(views.size() == 4);
+    CHECK(views[1].req == 1 && views[1].prompt == 5 && views[1].generated == 2 && views[1].preemptions == 1);
+    for (const auto & v : views) {
+        CHECK(q.pop_next(true, kAlwaysFits)->id == v.req);
+    }
+}
+
+void test_event_log_keeps_newest() {
+    EventLog log(3);
+    CHECK(log.after(0).empty());
+    for (uint64_t req = 1; req <= 5; ++req) {
+        EngineEvent ev;
+        ev.req = req;
+        log.add(ev);
+    }
+    const auto all = log.after(0); // 1 and 2 are gone
+    CHECK(all.size() == 3 && all[0].id == 3 && all[0].req == 3 && all[2].id == 5);
+    const auto last = log.after(4);
+    CHECK(last.size() == 1 && last[0].id == 5);
+    CHECK(log.after(5).empty());
+    CHECK(log.after(99).empty()); // a client that is ahead, for example after a restart
+}
+
 void test_histogram_text() {
     Histogram h({1.0, 2.0});
     h.observe(0.5);
@@ -291,6 +326,8 @@ int main() {
     test_many_producers_one_consumer();
     test_requeue_keeps_submit_order();
     test_peek_matches_pop();
+    test_views_match_pop_order();
+    test_event_log_keeps_newest();
     test_histogram_text();
     std::puts("all tests passed");
     return 0;

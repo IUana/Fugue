@@ -136,6 +136,7 @@ Engine::Engine(EngineConfig cfg)
 
     slots_.resize(static_cast<size_t>(cfg_.n_slots));
     seqs_.resize(static_cast<size_t>(cfg_.n_slots + n_cache));
+    publish(); // so the dashboard shows the empty slots before the first request
 }
 
 Engine::~Engine() {
@@ -156,7 +157,7 @@ void Engine::stop() {
     }
     for (auto & req : queue_.drain()) {
         if (req->gen.started) {
-            end_unscheduled(*req, "cancelled"); // preempted: the client already has part of the answer
+            end_request(*req, "cancelled"); // preempted: the client already has part of the answer
         } else {
             req->out.push(Event::error("server is shutting down", 503));
         }
@@ -189,6 +190,7 @@ void Engine::loop() {
             break;
         }
         admit();
+        publish(); // a step can take long, so show admissions and preemptions before it runs
         step();
         publish();
     }
@@ -253,15 +255,30 @@ bool Engine::evict_lru(llama_seq_id keep) {
     if (victim < 0) {
         return false;
     }
-    seq_clear(victim);
+    drop_cached(victim);
     std::lock_guard<std::mutex> lk(stats_mu_);
     ++stats_.evictions;
     return true;
 }
 
+// seq_clear for a cached prefix that has to make room; the dashboard shows it.
+void Engine::drop_cached(llama_seq_id id) {
+    const Seq & q = seqs_[static_cast<size_t>(id)];
+    if (!q.tokens.empty()) {
+        EngineEvent ev;
+        ev.kind   = EngineEvent::Kind::kEvict;
+        ev.req    = q.last_req;
+        ev.seq    = id;
+        ev.tokens = static_cast<int>(q.tokens.size());
+        record(ev);
+    }
+    seq_clear(id);
+}
+
 void Engine::seq_clear(llama_seq_id id) {
     llama_memory_seq_rm(llama_get_memory(ctx_.get()), id, -1, -1);
     seqs_[static_cast<size_t>(id)].tokens.clear();
+    seqs_[static_cast<size_t>(id)].last_req = 0;
 }
 
 // Keeps the first n tokens. Returns false if it had to drop the whole sequence instead.
@@ -307,7 +324,7 @@ void Engine::admit() {
             return;
         }
         if (req->cancelled.load()) {
-            end_unscheduled(*req, "cancelled");
+            end_request(*req, "cancelled");
             continue;
         }
         start_slot(*free_slot, std::move(req), p);
@@ -397,7 +414,7 @@ void Engine::start_slot(Slot & s, std::shared_ptr<Request> req, const Plan & p) 
             n_reuse = 0;
         }
     } else {
-        seq_clear(p.target);
+        drop_cached(p.target); // with every sequence in use, this can hit the parked KV of a preempted request
         if (n_reuse > 0) {
             // same KV stream: the cells get one more owner, no data is copied
             llama_memory_seq_cp(llama_get_memory(ctx_.get()), p.src, p.target, 0, n_reuse);
@@ -407,6 +424,7 @@ void Engine::start_slot(Slot & s, std::shared_ptr<Request> req, const Plan & p) 
     }
     t.owned     = true;
     t.last_used = now;
+    t.last_req  = req->id;
 
     const Priority prio  = req->priority;
     const int      redo  = first ? 0 : std::max(0, g.n_kv_at_preempt - n_reuse);
@@ -421,6 +439,18 @@ void Engine::start_slot(Slot & s, std::shared_ptr<Request> req, const Plan & p) 
     s.i_batch = -1;
     s.t_admit = now;
     ++n_busy_;
+
+    EngineEvent ev;
+    ev.kind     = first ? EngineEvent::Kind::kAdmit : EngineEvent::Kind::kResume;
+    ev.t        = now;
+    ev.req      = s.req->id;
+    ev.priority = prio;
+    ev.slot     = slot_index(s);
+    ev.seq      = s.seq;
+    ev.tokens   = n_reuse;
+    ev.redo     = redo;
+    ev.ms       = first ? g.tm.queue_ms : 0;
+    record(ev);
 
     if (cfg_.kv_unified) {
         while (kv_booked() > n_ctx_ && evict_lru(p.target)) {
@@ -470,11 +500,11 @@ bool Engine::try_preempt(bool background_allowed) {
     if (!victim) {
         return false;
     }
-    preempt(*victim);
+    preempt(*victim, head->id);
     return true;
 }
 
-void Engine::preempt(Slot & s) {
+void Engine::preempt(Slot & s, uint64_t by) {
     auto   req = std::move(s.req);
     auto & g   = req->gen;
     Seq &  q   = seqs_[static_cast<size_t>(s.seq)];
@@ -485,6 +515,17 @@ void Engine::preempt(Slot & s) {
     // resuming costs one decode step instead of a full prefill.
     q.owned     = false;
     q.last_used = Clock::now();
+
+    EngineEvent ev;
+    ev.kind     = EngineEvent::Kind::kPreempt;
+    ev.req      = req->id;
+    ev.priority = req->priority;
+    ev.slot     = slot_index(s);
+    ev.seq      = s.seq;
+    ev.tokens   = g.n_kv_at_preempt;
+    ev.by       = by;
+    record(ev);
+
     if (!cfg_.prefix_cache) {
         seq_clear(s.seq);
     }
@@ -497,7 +538,7 @@ void Engine::preempt(Slot & s) {
         ++stats_.preemptions;
     }
     if (!queue_.requeue(req)) {
-        end_unscheduled(*req, "cancelled"); // the queue closed during shutdown
+        end_request(*req, "cancelled"); // the queue closed during shutdown
     }
 }
 
@@ -530,7 +571,7 @@ void Engine::grow_kv() {
             for (Slot * o : order) {
                 victim = o->busy() ? o : victim;
             }
-            preempt(*victim);
+            preempt(*victim, s->req->id);
         }
         if (s->busy()) {
             s->booked += grow;
@@ -687,8 +728,19 @@ void Engine::sample(Slot & s) {
         g.t_first       = now;
         g.tm.prefill_ms = ms_between(g.t_admit, now);
         g.tm.ttft_ms    = ms_between(s.req->t_submit, now);
-        std::lock_guard<std::mutex> lk(stats_mu_);
-        stats_.ttft_seconds[pi].observe(g.tm.ttft_ms / 1000.0);
+        {
+            std::lock_guard<std::mutex> lk(stats_mu_);
+            stats_.ttft_seconds[pi].observe(g.tm.ttft_ms / 1000.0);
+        }
+        EngineEvent ev;
+        ev.kind     = EngineEvent::Kind::kFirstToken;
+        ev.t        = now;
+        ev.req      = s.req->id;
+        ev.priority = s.req->priority;
+        ev.slot     = slot_index(s);
+        ev.seq      = s.seq;
+        ev.ms       = g.tm.ttft_ms;
+        record(ev);
     } else if (!eog) {
         std::lock_guard<std::mutex> lk(stats_mu_);
         stats_.itl_seconds[pi].observe(ms_between(g.t_last_token, now) / 1000.0);
@@ -701,6 +753,10 @@ void Engine::sample(Slot & s) {
     }
     g.generated.push_back(tok);
     g.tm.completion_tokens = static_cast<int>(g.generated.size());
+    {
+        std::lock_guard<std::mutex> lk(stats_mu_);
+        ++stats_.tokens_out[pi];
+    }
 
     g.pending_utf8 += tokenizer_->piece(tok);
     const size_t n_ok = utf8_complete_prefix(g.pending_utf8);
@@ -715,13 +771,14 @@ void Engine::sample(Slot & s) {
 }
 
 void Engine::finish(Slot & s, const char * reason) {
-    end_unscheduled(*s.req, reason);
+    end_request(*s.req, reason, slot_index(s));
     release(s, cfg_.prefix_cache);
 }
 
 void Engine::fail(Slot & s, const std::string & msg) {
     s.req->out.push(Event::error(msg));
     count_finished(s.req->priority, kError);
+    record_finish(*s.req, kReasons[kError], slot_index(s));
     release(s, false);
 }
 
@@ -741,7 +798,7 @@ void Engine::release(Slot & s, bool keep_kv) {
     --n_busy_;
 }
 
-void Engine::end_unscheduled(Request & req, const char * reason) {
+void Engine::end_request(Request & req, const char * reason, int slot) {
     auto &     g   = req.gen;
     const auto now = Clock::now();
     if (!g.started) {
@@ -759,6 +816,7 @@ void Engine::end_unscheduled(Request & req, const char * reason) {
     g.smpl.reset();
     g.grammar.reset();
 
+    record_finish(req, reason, slot);
     count_finished(req.priority, reason_idx(reason));
     std::lock_guard<std::mutex> lk(stats_mu_);
     stats_.completion_tokens += static_cast<uint64_t>(g.tm.completion_tokens);
@@ -769,7 +827,41 @@ void Engine::count_finished(Priority p, int reason) {
     ++stats_.finished[prio_idx(p)][static_cast<size_t>(reason)];
 }
 
+void Engine::record(EngineEvent ev) {
+    if (ev.t == Clock::time_point{}) {
+        ev.t = Clock::now();
+    }
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    stats_.events.add(ev);
+}
+
+void Engine::record_finish(const Request & req, const char * reason, int slot) {
+    EngineEvent ev;
+    ev.kind     = EngineEvent::Kind::kFinish;
+    ev.req      = req.id;
+    ev.priority = req.priority;
+    ev.slot     = slot;
+    ev.tokens   = req.gen.tm.completion_tokens;
+    ev.reason   = kReasons[reason_idx(reason)];
+    record(ev);
+}
+
 void Engine::publish() {
+    std::vector<SlotView> slots(slots_.size());
+    std::vector<SeqView>  seqs(seqs_.size());
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        const Slot & s = slots_[i];
+        if (s.busy()) {
+            const auto & g = s.req->gen;
+            slots[i]       = {s.req->id, true, s.req->priority, s.seq, s.booked, static_cast<int>(s.req->prompt.size()),
+                              static_cast<int>(g.generated.size()), g.max_new, g.tm.preemptions, s.t_admit};
+        }
+    }
+    for (size_t i = 0; i < seqs_.size(); ++i) {
+        seqs[i] = {static_cast<int>(seqs_[i].tokens.size()), seqs_[i].owned, seqs_[i].last_req};
+    }
+    auto queue = queue_.views();
+
     Gauges gg;
     for (const auto & s : slots_) {
         if (s.busy()) {
@@ -788,6 +880,25 @@ void Engine::publish() {
     }
     std::lock_guard<std::mutex> lk(stats_mu_);
     stats_.gauges = gg;
+    stats_.slots  = std::move(slots);
+    stats_.seqs   = std::move(seqs);
+    stats_.queue  = std::move(queue);
+}
+
+EngineState Engine::state(uint64_t events_since) const {
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    EngineState                 st;
+    st.t_start           = t_start_;
+    st.slots             = stats_.slots;
+    st.seqs              = stats_.seqs;
+    st.queue             = stats_.queue;
+    st.tokens_out        = stats_.tokens_out;
+    st.prompt_tokens     = stats_.prompt_tokens;
+    st.cached_tokens     = stats_.cached_tokens;
+    st.recomputed_tokens = stats_.recomputed_tokens;
+    st.preemptions       = stats_.preemptions;
+    st.events            = stats_.events.after(events_since);
+    return st;
 }
 
 Engine::Gauges Engine::gauges() const {

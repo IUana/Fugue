@@ -1,5 +1,6 @@
 #include "http_server.h"
 
+#include "dashboard.h"
 #include "engine.h"
 #include "metrics.h"
 
@@ -145,6 +146,62 @@ json chunk_with_delta(const std::string & id, int64_t created, const std::string
     };
 }
 
+// Times are milliseconds since the engine was created, so the page needs no clock in common with the server.
+json state_json(const Engine & engine, const std::string & model, uint64_t since) {
+    const EngineState    st = engine.state(since);
+    const EngineConfig & c  = engine.config();
+    const auto           ms = [&](Clock::time_point t) { return std::chrono::duration<double, std::milli>(t - st.t_start).count(); };
+
+    json slots = json::array();
+    for (const auto & s : st.slots) {
+        if (!s.busy) {
+            slots.push_back(nullptr);
+            continue;
+        }
+        slots.push_back({{"req", s.req}, {"priority", priority_name(s.priority)}, {"seq", s.seq}, {"booked", s.booked}, {"prompt", s.prompt},
+                         {"generated", s.generated}, {"max_new", s.max_new}, {"preemptions", s.preemptions}, {"admit_ms", ms(s.t_admit)}});
+    }
+    json seqs = json::array();
+    for (const auto & q : st.seqs) {
+        seqs.push_back({{"tokens", q.tokens}, {"owned", q.owned}, {"last_req", q.last_req}});
+    }
+    json queue = json::array();
+    for (const auto & q : st.queue) {
+        queue.push_back({{"req", q.req}, {"priority", priority_name(q.priority)}, {"prompt", q.prompt}, {"generated", q.generated},
+                         {"preemptions", q.preemptions}, {"submit_ms", ms(q.t_submit)}});
+    }
+    json events = json::array();
+    for (const auto & e : st.events) {
+        json j = {{"id", e.id}, {"t_ms", ms(e.t)}, {"kind", event_name(e.kind)}, {"req", e.req}, {"priority", priority_name(e.priority)},
+                  {"slot", e.slot}, {"seq", e.seq}, {"tokens", e.tokens}};
+        switch (e.kind) {
+            case EngineEvent::Kind::kAdmit: j["queue_ms"] = e.ms; break;
+            case EngineEvent::Kind::kResume: j["redo"] = e.redo; break;
+            case EngineEvent::Kind::kFirstToken: j["ttft_ms"] = e.ms; break;
+            case EngineEvent::Kind::kPreempt: j["by"] = e.by; break;
+            case EngineEvent::Kind::kFinish: j["reason"] = e.reason; break;
+            case EngineEvent::Kind::kEvict: break;
+        }
+        events.push_back(std::move(j));
+    }
+    return {
+        {"boot", std::chrono::duration_cast<std::chrono::microseconds>(st.t_start.time_since_epoch()).count()}, // changes on restart
+        {"now_ms", ms(Clock::now())},
+        {"model", model},
+        {"config",
+         {{"slots", c.n_slots}, {"reserved", c.n_reserved}, {"prefill_chunk", c.prefill_chunk}, {"aging_ms", c.aging_ms}, {"preempt", c.preempt},
+          {"prefix_cache", c.prefix_cache}, {"kv_unified", c.kv_unified}, {"kv_optimistic", c.kv_alloc == KvAlloc::kOptimistic},
+          {"kv_capacity", engine.kv_capacity()}}},
+        {"totals",
+         {{"tokens_interactive", st.tokens_out[0]}, {"tokens_background", st.tokens_out[1]}, {"prompt_tokens", st.prompt_tokens},
+          {"cached_tokens", st.cached_tokens}, {"recomputed_tokens", st.recomputed_tokens}, {"preemptions", st.preemptions}}},
+        {"slots", std::move(slots)},
+        {"seqs", std::move(seqs)},
+        {"queue", std::move(queue)},
+        {"events", std::move(events)},
+    };
+}
+
 bool write_sse(httplib::DataSink & sink, const json & payload) {
     const std::string line = "data: " + dump(payload) + "\n\n";
     return sink.write(line.data(), line.size());
@@ -204,6 +261,20 @@ HttpServer::HttpServer(Engine & engine, std::string model_name, const HttpOption
             }
         }
         res.set_content(out, "text/plain; version=0.0.4");
+    });
+    svr_.Get("/dashboard", [](const httplib::Request &, httplib::Response & res) {
+        res.set_header("Cache-Control", "no-cache");
+        res.set_content(kDashboardHtml, "text/html; charset=utf-8");
+    });
+    // ?since=N returns only events with a larger id; without it, everything still in the log.
+    svr_.Get("/dashboard/state", [this](const httplib::Request & req, httplib::Response & res) {
+        const std::string since = req.get_param_value("since");
+        if (since.size() > 19 || since.find_first_not_of("0123456789") != std::string::npos) {
+            send_error(res, 400, "'since' must be a non-negative integer");
+            return;
+        }
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(dump(state_json(engine_, model_name_, since.empty() ? 0 : std::stoull(since))), "application/json");
     });
     svr_.Get("/v1/models", [this](const httplib::Request &, httplib::Response & res) {
         json model = {{"id", model_name_}, {"object", "model"}};

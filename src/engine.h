@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine_state.h"
 #include "llama_handles.h"
 #include "metrics.h"
 #include "request.h"
@@ -66,6 +67,8 @@ public:
     int               kv_capacity() const { return n_ctx_; }
     int               n_seqs() const { return static_cast<int>(seqs_.size()); }
 
+    const EngineConfig & config() const { return cfg_; }
+
     // Values the engine thread publishes after every step; safe to call from any thread.
     struct Gauges {
         std::array<int, 2> busy{};          // by Priority
@@ -77,12 +80,14 @@ public:
     Gauges      gauges() const;
     size_t      queued() const { return queue_.size(); }
     std::string metrics_text() const; // Prometheus text format
+    EngineState state(uint64_t events_since) const; // for the dashboard; events with a larger id only
 
 private:
     struct Seq {
         std::vector<llama_token> tokens; // tokens whose KV this sequence holds, at positions 0..size-1
         Clock::time_point        last_used;
         bool                     owned = false; // a busy slot decodes into it
+        uint64_t                 last_req = 0;  // last request that wrote it, 0 = empty
     };
 
     struct Slot {
@@ -119,7 +124,12 @@ private:
         std::array<Histogram, 2>               queue_seconds;
         std::array<Histogram, 2>               ttft_seconds;
         std::array<Histogram, 2>               itl_seconds;
+        std::array<uint64_t, 2>                tokens_out{}; // like completion_tokens, but counted per token
         Gauges                                 gauges;
+        std::vector<SlotView>                  slots;
+        std::vector<SeqView>                   seqs;
+        std::vector<QueueView>                 queue;
+        EventLog                               events{1024};
     };
 
     void loop();
@@ -127,21 +137,25 @@ private:
     Plan plan(const Request & req) const;
     void start_slot(Slot & s, std::shared_ptr<Request> req, const Plan & p);
     bool try_preempt(bool background_allowed);
-    void preempt(Slot & s);
+    void preempt(Slot & s, uint64_t by); // by: id of the request that needs the room
     void grow_kv();
     void step();
     void sample(Slot & s);
     void finish(Slot & s, const char * reason);
     void fail(Slot & s, const std::string & msg);
     void release(Slot & s, bool keep_kv);
-    void end_unscheduled(Request & req, const char * reason); // final event for a request without a slot
+    void end_request(Request & req, const char * reason, int slot = -1); // final event; the caller frees the slot, if any
     void publish();
+    void record(EngineEvent ev);
+    void record_finish(const Request & req, const char * reason, int slot);
+    int  slot_index(const Slot & s) const { return static_cast<int>(&s - slots_.data()); }
 
     llama_token sample_token(Slot & s);
     int         full_need(const Request & req) const; // prompt + max_new
     int         kv_booked() const;
     int         pick_free_seq(llama_seq_id exclude) const;
     bool        evict_lru(llama_seq_id keep = -1);
+    void        drop_cached(llama_seq_id id);
     void        seq_clear(llama_seq_id id);
     bool        seq_trim(llama_seq_id id, int n);
     bool        should_stop(const Request & req) const;
@@ -161,6 +175,8 @@ private:
     int                        n_batch_   = 0;
     int                        n_vocab_   = 0;
     int                        n_busy_    = 0; // engine thread only
+
+    const Clock::time_point t_start_ = Clock::now();
 
     RequestQueue      queue_;
     std::atomic<bool> stopping_{false};
