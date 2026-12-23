@@ -247,6 +247,7 @@ class Prompts:
         return self.items[i % len(self.items)], (f"{random.randrange(10**8):08d}-{i}" if self.unique else None)
 
 
+# Load threads are daemons: Ctrl-C has to stop the load too, not leave workers sending forever.
 def run_closed(args, prompts):
     results, lock = [], threading.Lock()
     remaining = [args.requests]
@@ -263,7 +264,7 @@ def run_closed(args, prompts):
                 results.append(r)
 
     t0 = time.perf_counter()
-    threads = [threading.Thread(target=worker) for _ in range(args.concurrency)]
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(args.concurrency)]
     for t in threads:
         t.start()
     for t in threads:
@@ -299,7 +300,7 @@ def run_mixed(args, prompts, bg_prompts):
         with lock:
             results.append(r)
 
-    bg_threads = [threading.Thread(target=bg_worker) for _ in range(args.bg_concurrency)]
+    bg_threads = [threading.Thread(target=bg_worker, daemon=True) for _ in range(args.bg_concurrency)]
     for t in bg_threads:
         t.start()
     time.sleep(args.bg_warmup)
@@ -310,7 +311,7 @@ def run_mixed(args, prompts, bg_prompts):
         delay = t0 + i * args.fg_interval - time.perf_counter()
         if delay > 0:
             time.sleep(delay)
-        t = threading.Thread(target=fg_one)
+        t = threading.Thread(target=fg_one, daemon=True)
         t.start()
         fg_threads.append(t)
     window_end = t0 + args.fg_requests * args.fg_interval
@@ -524,4 +525,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit("interrupted")

@@ -195,8 +195,9 @@ def main():
 
         m0 = read_metrics(args.url)
         t0 = time.perf_counter()
-        bg_threads = [threading.Thread(target=bg_worker, args=(w,)) for w in range(args.bg_workers)]
-        fg_threads = [threading.Thread(target=user, args=(u,)) for u in range(args.users)]
+        # daemon: Ctrl-C has to stop the load too
+        bg_threads = [threading.Thread(target=bg_worker, args=(w,), daemon=True) for w in range(args.bg_workers)]
+        fg_threads = [threading.Thread(target=user, args=(u,), daemon=True) for u in range(args.users)]
         for t in bg_threads + fg_threads:
             t.start()
         for t in fg_threads:
