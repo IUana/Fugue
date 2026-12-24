@@ -32,7 +32,7 @@ QUARANTINE_LLM_SHADOW=orig=http://127.0.0.1:8080/v1,stamp_last=http://127.0.0.1:
 ~/build/fugue/release/fugue -m models/qwen2.5-0.5b-instruct-q4_k_m.gguf -c 8192 --slots 4 --prefill-chunk 64
 ```
 
-注意 `-c`：Orbit 默认按 128k 上下文估算，而 Fugue 的单个请求最多 `-c - 1` 个 prompt token，超过会返回 400。记忆抽取的输入一般只有几百 token，问题不大；但 `/dream` 这类会把整个画像塞进去的任务要留意。
+注意 `-c`：Orbit 默认按 128k 上下文估算，而 Fugue 的单个请求最多 `-c - 1` 个 prompt token，超过会返回 400。真实流量里记忆抽取的输入是 900–1900 token，后台调用最长约 4100 token，问题不大；但 `/dream` 这类会把整个画像塞进去的任务要留意。
 
 ## 2. 打补丁并配置 Orbit
 
@@ -64,7 +64,7 @@ QUARANTINE_LLM_PRIORITY=background
 
 `EXTRACT_PROMPT` 和 `UPDATE_PROMPT` 的第一行是 `今天是 {today}。`，而 `today = fmt_time(clock.now())` 精确到分钟。前缀缓存只能复用"从第一个 token 开始完全相同"的部分，所以两次记忆抽取只要不在同一分钟，就只能共享开头的十来个 token，后面四百多 token 的指令每次都要重新 prefill。
 
-补丁把这一行挪到 system prompt 的最后，指令主体在一天之内都是稳定前缀。效果见主 README 的指标 ③：`stamp first` 对比 `stamp last`。同样的问题还出现在 `memory/dream.py`、`life/trips.py` 等 prompt 里，补丁只改了调用最频繁的两处。
+补丁把这一行挪到 system prompt 的最后，指令主体在一天之内都是稳定前缀。效果见主 README 的指标 ③：合成负载看 `stamp first` 对比 `stamp last`，真实流量看它的补充。同样的问题还出现在 `memory/dream.py`、`life/trips.py` 等 prompt 里，补丁只改了调用最频繁的两处。
 
 这和云端 API（OpenAI、Anthropic、DeepSeek）的 prompt caching 是同一个规则：**稳定内容放前面，易变内容放后面**。所以即使不用 Fugue，这个改动对 Orbit 现在用的云端模型也省钱。
 
@@ -79,6 +79,5 @@ curl -s http://127.0.0.1:8080/metrics | grep -E 'fugue_requests_finished_total|f
 
 ## 还没做的
 
-- 真实 Orbit 流量下的数据：主 README 里的指标 ③ 用的是 `bench/agent_workload.py` 模拟的 Orbit 形状的负载（结构照 Orbit 代码，文本是合成的），不是 Orbit 的真实日志回放。用第 0 节的影子模式跑几天，才有真实数据。
 - 前台 tool calling（见上表）。
-- 0.5B 模型做记忆抽取的**质量**没有评估。Orbit 的 LongMemEval 评测（`eval/`）可以直接指向 Fugue 跑，这是衡量"端侧模型能不能接这个活"的正确方法。
+- 0.5B 模型做记忆抽取的**质量**没有系统评估，但真实流量里已经看到它不会输出「没有事实」（见主 README 指标 ③ 的补充）。Orbit 的 LongMemEval 评测（`eval/`）可以直接指向 Fugue 跑，这是衡量"端侧模型能不能接这个活"的正确方法。
