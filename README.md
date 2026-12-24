@@ -13,6 +13,10 @@
 
 核心问题：**一台资源受限的设备上，多个 Agent 任务抢同一份算力时，怎么调度**。比如用户正在等的交互回复，不应该被后台的批量摘要任务卡住；几十个共享同一段 system prompt 的请求，不应该每次都把它重新算一遍。
 
+<p align="center">
+  <a href="assets/architecture.svg"><img src="assets/architecture.svg" width="100%" alt="Fugue 系统架构图：HTTP 线程池、线程间共享结构、引擎线程和 KV 池"></a>
+</p>
+
 ## 当前状态：第 3 周（前缀复用、抢占、乐观分配、可观测性）
 
 第 1–2 周：

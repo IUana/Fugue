@@ -1,0 +1,269 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2420" height="1430" viewBox="0 0 2420 1430" role="img" aria-labelledby="t d">
+<title id="t">Fugue · 系统架构图</title>
+<desc id="d">客户端经 HTTP 线程池进入两级优先级队列；唯一的引擎线程循环执行准入、前缀匹配、组 batch、前向计算和采样；KV 池保存运行中的序列和缓存前缀，交互请求可以抢占后台请求。</desc>
+<defs>
+<pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" fill="none" stroke="#E8EAEE" stroke-width="1"/></pattern>
+<filter id="sh" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="1.5" stdDeviation="1.6" flood-color="#1F2329" flood-opacity=".1"/></filter>
+<marker id="ab" viewBox="0 0 10 8" refX="9.2" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#257DE0"/></marker>
+<marker id="ao" viewBox="0 0 10 8" refX="9.2" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#E8641F"/></marker>
+<marker id="an" viewBox="0 0 10 8" refX="9.2" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#009E7F"/></marker>
+<marker id="ag" viewBox="0 0 10 8" refX="9.2" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#4A5159"/></marker>
+<marker id="ad" viewBox="0 0 10 8" refX="9.2" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#6A727C"/></marker>
+</defs>
+<rect width="2420" height="1430" fill="#F8F8F6"/><rect width="2420" height="1430" fill="url(#grid)"/>
+<!-- 分区 -->
+<rect x="40" y="95" width="290" height="465" rx="14" fill="#FDF0E6" fill-opacity="0.8" stroke="#F0A878" stroke-width="1.5"/>
+<text x="60" y="124" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="700" fill="#CF5A17" text-anchor="start">客户端（OpenAI 兼容接口）</text>
+<rect x="40" y="830" width="290" height="235" rx="14" fill="none" fill-opacity="1" stroke="#BFC6CF" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="60" y="859" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="500" fill="#3C434C" text-anchor="start">监控（可选，独立进程）</text>
+<rect x="520" y="40" width="1550" height="1050" rx="14" fill="#EEF5FD" fill-opacity="0.75" stroke="#94C1EE" stroke-width="1.5"/>
+<text x="540" y="69" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="700" fill="#1F6FD1" text-anchor="start">Fugue 进程 · C++17 单个可执行文件</text>
+<rect x="550" y="95" width="350" height="970" rx="14" fill="none" fill-opacity="1" stroke="#BFC6CF" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="570" y="124" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="500" fill="#3C434C" text-anchor="start">HTTP 线程池（cpp-httplib）</text>
+<rect x="960" y="95" width="200" height="970" rx="14" fill="none" fill-opacity="1" stroke="#BFC6CF" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="980" y="124" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="500" fill="#3C434C" text-anchor="start">线程间共享（加锁）</text>
+<rect x="1240" y="95" width="805" height="970" rx="14" fill="#F1EEFC" fill-opacity="0.9" stroke="#B3A4EC" stroke-width="1.5"/>
+<text x="1260" y="124" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="700" fill="#5B43BD" text-anchor="start">引擎线程 · 只有一个，独占 llama_context</text>
+<rect x="1445" y="592" width="585" height="458" rx="14" fill="#E3F6F1" fill-opacity="0.95" stroke="#7CCDBB" stroke-width="1.5"/>
+<text x="1750" y="621" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="700" fill="#00806A" text-anchor="middle">统一 KV 池</text>
+<rect x="2160" y="330" width="220" height="485" rx="14" fill="#ECEFF3" fill-opacity="0.85" stroke="#D3D8DF" stroke-width="1.3"/>
+<text x="2180" y="359" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="700" fill="#59616B" text-anchor="start">推理后端</text>
+<rect x="2160" y="95" width="220" height="207" rx="14" fill="none" fill-opacity="1" stroke="#BFC6CF" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="2180" y="124" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="500" fill="#3C434C" text-anchor="start">图例</text>
+<rect x="40" y="1140" width="750" height="250" rx="14" fill="none" fill-opacity="1" stroke="#BFC6CF" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="60" y="1169" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="500" fill="#3C434C" text-anchor="start">测试</text>
+<rect x="835" y="1140" width="750" height="250" rx="14" fill="none" fill-opacity="1" stroke="#BFC6CF" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="855" y="1169" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="500" fill="#3C434C" text-anchor="start">压测（bench.py）</text>
+<rect x="1630" y="1140" width="750" height="250" rx="14" fill="none" fill-opacity="1" stroke="#BFC6CF" stroke-width="1.3" stroke-dasharray="6 5"/>
+<text x="1650" y="1169" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="500" fill="#3C434C" text-anchor="start">三方对比（compare.py，单张 GPU）</text>
+<!-- 连线 -->
+<path d="M222,222 L400,222 L400,428 L596,428" fill="none" stroke="#257DE0" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#ab)"/>
+<path d="M222,452 L596,452" fill="none" stroke="#E8641F" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#ao)"/>
+<path d="M686,180 L333,180" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M672,440 L776,440" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M852,440 L1021,440" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1097,440 L1281,440" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1021,180 L764,180" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1357,440 L1501,440" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1577,440 L1721,440" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1797,440 L1921,440" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1960,402 L1960,292" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1922,180 L1099,180" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1922,222 L1320,222 L1320,401" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1320,542 L1320,661" fill="none" stroke="#257DE0" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#ab)"/>
+<path d="M1282,680 L1075,680 L1075,544" fill="none" stroke="#E8641F" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#ao)"/>
+<path d="M1358,700 L1501,700" fill="none" stroke="#009E7F" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#an)"/>
+<path d="M1540,542 L1540,661" fill="none" stroke="#009E7F" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#an)"/>
+<path d="M1960,542 L1960,661" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1921,700 L1579,700" fill="none" stroke="#009E7F" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#an)"/>
+<path d="M1540,912 L1540,804" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1960,912 L1960,804" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1921,950 L1579,950" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1501,950 L1320,950 L1320,804" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1998,440 L2231,440" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M2270,662 L2270,544" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1240,950 L1099,950" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M222,700 L686,700" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M764,700 L1060,700 L1060,911" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M764,950 L1021,950" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M143,950 L226,950" fill="none" stroke="#6A727C" stroke-width="1.5" stroke-dasharray="6 5" stroke-linejoin="round" marker-end="url(#ad)"/>
+<path d="M303,950 L686,950" fill="none" stroke="#6A727C" stroke-width="1.5" stroke-dasharray="6 5" stroke-linejoin="round" marker-end="url(#ad)"/>
+<path d="M2182,146 L2228,146" fill="none" stroke="#257DE0" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#ab)"/>
+<path d="M2182,171 L2228,171" fill="none" stroke="#E8641F" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#ao)"/>
+<path d="M2182,196 L2228,196" fill="none" stroke="#009E7F" stroke-width="1.9" stroke-linejoin="round" marker-end="url(#an)"/>
+<path d="M2182,221 L2228,221" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M2182,246 L2228,246" fill="none" stroke="#6A727C" stroke-width="1.5" stroke-dasharray="6 5" stroke-linejoin="round" marker-end="url(#ad)"/>
+<path d="M998,1262 L1171,1262" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1248,1262 L1421,1262" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M1793,1262 L1966,1262" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<path d="M2043,1262 L2216,1262" fill="none" stroke="#4A5159" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#ag)"/>
+<!-- 节点 -->
+<rect x="148" y="163" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(166,181) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v10.5h-8.5L7 20v-4H4z" fill="#E3EEFC"/><path d="M8 9.3h8M8 12.4h5"/></g>
+<text x="185" y="263" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">交互客户端</text>
+<text x="185" y="283" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">有人在等回复</text>
+<text x="185" y="300" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">默认 interactive</text>
+<rect x="148" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(166,421) scale(1.5833)" fill="none" stroke="#E8641F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2" fill="#FCE9D9"/><path d="M12 7.2V12l3.2 2"/><path d="M18.6 3.6l1.6 3-3.2.8"/></g>
+<text x="185" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">Orbit 后台任务</text>
+<text x="185" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">记忆抽取·邮件解析</text>
+<text x="185" y="540" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">影子模式·background</text>
+<rect x="148" y="663" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(166,681) scale(1.5833)" fill="none" stroke="#505A67" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.4" fill="#E9ECF0"/><path d="M3 9h18"/><path d="M7 16v-3M11 16v-4.6M15 16v-2.2"/></g>
+<text x="185" y="763" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">浏览器</text>
+<text x="185" y="783" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">看单次调度过程</text>
+<rect x="68" y="913" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(86,931) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16.5a8 8 0 1 1 16 0z" fill="#EDE8FB"/><path d="M12 16.5l4-5.2" stroke-width="1.9"/><circle cx="12" cy="16.5" r="1.6" fill="#6A50CF" stroke="none"/></g>
+<text x="105" y="1013" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">Grafana</text>
+<text x="105" y="1033" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">趋势看板</text>
+<rect x="228" y="913" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(246,931) scale(1.5833)" fill="none" stroke="#E8641F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v15.6c0 .2.2.4.4.4H20"/><path d="M7.4 14.8l3.6-4.2 3 2.6 4.6-6"/><circle cx="18.6" cy="7.2" r="1.4" fill="#E8641F" stroke="none"/></g>
+<text x="265" y="1013" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">Prometheus</text>
+<text x="265" y="1033" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">抓取与存储</text>
+<rect x="688" y="163" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(706,181) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7H9M20 12H5M20 17H11"/><path d="M8 4.2L5 7l3 2.8" transform="translate(0,5)"/></g>
+<text x="725" y="263" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">流式返回</text>
+<text x="725" y="283" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">客户端断开就取消请求</text>
+<rect x="598" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(616,421) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 2.8v5.4c0 4.6-3.1 8-7.5 9.8-4.4-1.8-7.5-5.2-7.5-9.8V5.8z" fill="#E3EEFC"/><path d="M8.8 11.8l2.3 2.3 4.2-4.6"/></g>
+<text x="635" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">解析校验</text>
+<text x="635" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">优先级·JSON 模式</text>
+<rect x="778" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(796,421) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="8" width="5" height="8" rx="1.3" fill="#E3EEFC"/><rect x="9.6" y="8" width="3.4" height="8" rx="1.3" fill="#E3EEFC"/><rect x="14.4" y="8" width="6.4" height="8" rx="1.3" fill="#E3EEFC"/></g>
+<text x="815" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">分词</text>
+<text x="815" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">chat template</text>
+<rect x="688" y="663" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(706,681) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.4" fill="#E3EEFC"/><path d="M3 9h18"/><path d="M7 16v-3M11 16v-4.6M15 16v-2.2"/></g>
+<text x="725" y="763" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">自带看板</text>
+<text x="725" y="783" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">/dashboard</text>
+<text x="725" y="800" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">不返回对话内容</text>
+<rect x="688" y="913" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(706,931) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16.5a8 8 0 1 1 16 0z" fill="#E3EEFC"/><path d="M12 16.5l4-5.2" stroke-width="1.9"/><circle cx="12" cy="16.5" r="1.6" fill="#257DE0" stroke="none"/></g>
+<text x="725" y="1013" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">指标接口</text>
+<text x="725" y="1033" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">/metrics</text>
+<rect x="1023" y="163" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1041,181) scale(1.5833)" fill="none" stroke="#C98A00" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7.5" width="18" height="9" rx="4.5" fill="#FBF0D2"/><circle cx="8" cy="12" r="1.2" fill="#C98A00" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="#C98A00" stroke="none"/><circle cx="16" cy="12" r="1.2" fill="#C98A00" stroke="none"/></g>
+<text x="1060" y="263" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">TokenChannel</text>
+<text x="1060" y="283" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">每个请求一条</text>
+<rect x="1023" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1041,421) scale(1.5833)" fill="none" stroke="#505A67" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="5" width="4.6" height="6" rx="1.2" fill="#E3EEFC" stroke="#257DE0"/><rect x="9.7" y="5" width="4.6" height="6" rx="1.2" fill="#E3EEFC" stroke="#257DE0"/><rect x="3.4" y="13.4" width="4.6" height="6" rx="1.2" fill="#FCE9D9" stroke="#E8641F"/><rect x="9.7" y="13.4" width="4.6" height="6" rx="1.2" fill="#FCE9D9" stroke="#E8641F"/><rect x="16" y="13.4" width="4.6" height="6" rx="1.2" fill="#FCE9D9" stroke="#E8641F"/></g>
+<text x="1060" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">等待队列</text>
+<text x="1060" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">两级优先级 + 老化</text>
+<text x="1060" y="540" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">默认 64，满了回 429</text>
+<rect x="1023" y="913" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1041,931) scale(1.5833)" fill="none" stroke="#C98A00" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="6.4" width="17.2" height="13" rx="2.4" fill="#FBF0D2"/><path d="M8.4 6.4l1.2-2.2h4.8l1.2 2.2"/><circle cx="12" cy="12.8" r="3.4" fill="#fff"/></g>
+<text x="1060" y="1013" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">状态快照</text>
+<text x="1060" y="1033" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">计数·直方图</text>
+<text x="1060" y="1050" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">最近 1024 条事件</text>
+<rect x="1283" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1301,421) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V5.2h14V20" fill="#EDE8FB"/><path d="M3.4 20h17.2"/><path d="M8.6 12.6h6.6M12.8 10l2.6 2.6-2.6 2.6"/></g>
+<text x="1320" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">准入</text>
+<text x="1320" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">要有空 slot 和 KV</text>
+<rect x="1503" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1521,421) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h10M4 17h5" stroke-width="2.4"/><path d="M14 7h6M14 12h3.4" stroke-width="2.4" opacity=".3"/><path d="M14 4v11.4" stroke-dasharray="1.8 2.4"/></g>
+<text x="1540" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">前缀匹配</text>
+<text x="1540" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">找最长公共前缀</text>
+<rect x="1723" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1741,421) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.4" width="16" height="4" rx="1.2" fill="#EDE8FB"/><rect x="4" y="10" width="16" height="4" rx="1.2" fill="#EDE8FB"/><rect x="4" y="15.6" width="16" height="4" rx="1.2" fill="#EDE8FB"/><path d="M8 4.4v4M8 10v4M12 15.6v4"/></g>
+<text x="1760" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">组 batch</text>
+<text x="1760" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">每 slot 1 个 decode</text>
+<text x="1760" y="540" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">余量给分块 prefill</text>
+<rect x="1923" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1941,421) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2" fill="#EDE8FB"/><rect x="9.6" y="9.6" width="4.8" height="4.8" rx="1"/><path d="M9 6V3.4M15 6V3.4M9 20.6V18M15 20.6V18M6 9H3.4M6 15H3.4M20.6 9H18M20.6 15H18"/></g>
+<text x="1960" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">前向计算</text>
+<text x="1960" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">llama_process</text>
+<rect x="1923" y="163" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1941,181) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.4" y="4.4" width="15.2" height="15.2" rx="3.4" fill="#EDE8FB"/><circle cx="8.8" cy="8.8" r="1.4" fill="#6A50CF" stroke="none"/><circle cx="15.2" cy="15.2" r="1.4" fill="#6A50CF" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="#6A50CF" stroke="none"/></g>
+<text x="1960" y="263" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">采样</text>
+<text x="1960" y="283" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">JSON 语法约束</text>
+<rect x="1283" y="663" width="74" height="74" rx="15" fill="#fff" stroke="#A9B1BB" stroke-width="1.5" stroke-dasharray="5 4"/>
+<g transform="translate(1301,681) scale(1.5833)" fill="none" stroke="#D63A2F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 3L5.6 13.4H11L10.2 21l8.2-10.6h-5.6z" fill="#FBE4E2"/></g>
+<text x="1320" y="763" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">抢占</text>
+<text x="1320" y="783" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">生成进度不丢</text>
+<text x="1320" y="800" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">--preempt / optimistic</text>
+<rect x="1503" y="663" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1521,681) scale(1.5833)" fill="none" stroke="#009E7F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.8l8 3.8-8 3.8-8-3.8z" fill="#DDF4EE"/><path d="M4 12l8 3.8 8-3.8M4 16.4l8 3.8 8-3.8"/></g>
+<text x="1540" y="763" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">缓存前缀</text>
+<text x="1540" y="783" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">没有 slot 占用的序列</text>
+<rect x="1923" y="663" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1941,681) scale(1.5833)" fill="none" stroke="#009E7F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="4.8" width="17.2" height="3.8" rx="1.3" fill="#DDF4EE"/><rect x="3.4" y="10.1" width="12.4" height="3.8" rx="1.3" fill="#DDF4EE"/><rect x="3.4" y="15.4" width="8.4" height="3.8" rx="1.3" fill="#DDF4EE"/><path d="M18 12h2.8M14 17.3h2.8"/></g>
+<text x="1960" y="763" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">运行中的序列</text>
+<text x="1960" y="783" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">每个忙 slot 一条</text>
+<rect x="1503" y="913" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1521,931) scale(1.5833)" fill="none" stroke="#009E7F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7.4l1 11.2c.1 1 .9 1.8 1.9 1.8h6.2c1 0 1.8-.8 1.9-1.8l1-11.2" fill="#DDF4EE"/><path d="M4.2 7.2h15.6M9.4 7V4.4h5.2V7M10.2 11v5.6M13.8 11v5.6"/></g>
+<text x="1540" y="1013" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">LRU 淘汰</text>
+<text x="1540" y="1033" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">按整条序列删</text>
+<rect x="1923" y="913" width="74" height="74" rx="15" fill="#fff" stroke="#A9B1BB" stroke-width="1.5" stroke-dasharray="5 4"/>
+<g transform="translate(1941,931) scale(1.5833)" fill="none" stroke="#009E7F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="13" width="4.6" height="6.6" rx="1.2" fill="#DDF4EE"/><rect x="9.7" y="9" width="4.6" height="10.6" rx="1.2" fill="#DDF4EE"/><rect x="15.4" y="4.6" width="4.6" height="15" rx="1.2" stroke-dasharray="2 2"/></g>
+<text x="1960" y="1013" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">按需增长</text>
+<text x="1960" y="1033" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">optimistic 模式</text>
+<rect x="2233" y="403" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(2251,421) scale(1.5833)" fill="none" stroke="#505A67" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8l8 4.6v9.2l-8 4.6-8-4.6V7.4z" fill="#E9ECF0"/><path d="M4 7.4l8 4.6 8-4.6M12 12v9.2"/></g>
+<text x="2270" y="503" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">llama.cpp</text>
+<text x="2270" y="523" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">静态链接 / b13414</text>
+<text x="2270" y="540" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">CPU，可选 CUDA</text>
+<rect x="2233" y="663" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(2251,681) scale(1.5833)" fill="none" stroke="#505A67" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8.4L19 7.6V21H6z" fill="#E9ECF0"/><path d="M14.4 3v4.6H19M9 12.4h7M9 16h4.6"/></g>
+<text x="2270" y="763" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">GGUF 模型</text>
+<text x="2270" y="783" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">-m 指定</text>
+<rect x="2193" y="266" width="24" height="24" rx="6" fill="#fff" stroke="#A9B1BB" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect x="128" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(146,1243) scale(1.5833)" fill="none" stroke="#009E7F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="3.5" width="15" height="17" rx="2.2" fill="#DDF4EE"/><path d="M8 8.6l1.4 1.4 2.4-2.6M8 14.2l1.4 1.4 2.4-2.6M14 9h3M14 14.6h3"/></g>
+<text x="165" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">单元测试</text>
+<text x="165" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">队列·通道·UTF-8</text>
+<text x="165" y="1362" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">不需要模型</text>
+<rect x="378" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(396,1243) scale(1.5833)" fill="none" stroke="#009E7F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8l8 4.6v9.2l-8 4.6-8-4.6V7.4z" fill="#DDF4EE"/><path d="M4 7.4l8 4.6 8-4.6M12 12v9.2"/></g>
+<text x="415" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">引擎测试</text>
+<text x="415" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">真模型：复用·抢占恢复</text>
+<text x="415" y="1362" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">与参照逐 token 一致</text>
+<rect x="628" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(646,1243) scale(1.5833)" fill="none" stroke="#D63A2F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="13" rx="4.8" ry="6" fill="#FBE4E2"/><path d="M12 7v12M9 6.2a3 3 0 0 1 6 0M7.2 11L4 9.4M7.2 14.4H3.6M7.8 17.4l-2.6 2M16.8 11L20 9.4M16.8 14.4h3.6M16.2 17.4l2.6 2"/></g>
+<text x="665" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">Sanitizer</text>
+<text x="665" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">ASan / UBSan / TSan</text>
+<text x="665" y="1362" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">覆盖以上两组</text>
+<rect x="923" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(941,1243) scale(1.5833)" fill="none" stroke="#E8641F" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="6.6" r="3" fill="#FCE9D9"/><circle cx="6" cy="16.6" r="3" fill="#FCE9D9"/><circle cx="18" cy="16.6" r="3" fill="#FCE9D9"/><path d="M10.4 9.2L7.6 14M13.6 9.2l2.8 4.8M9 16.6h6"/></g>
+<text x="960" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">混合负载</text>
+<text x="960" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">后台一直占满</text>
+<text x="960" y="1362" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">前台定时到达</text>
+<rect x="1173" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1191,1243) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16.5a8 8 0 1 1 16 0z" fill="#EDE8FB"/><path d="M12 16.5l4-5.2" stroke-width="1.9"/><circle cx="12" cy="16.5" r="1.6" fill="#6A50CF" stroke="none"/></g>
+<text x="1210" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">固定窗口测量</text>
+<text x="1210" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">TTFT·ITL·后台吞吐</text>
+<text x="1210" y="1362" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">同时采样 /metrics</text>
+<rect x="1423" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1441,1243) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 19.6v-6M10 19.6V8.6M14.5 19.6v-8M19 19.6V5.2" stroke-width="2.6"/></g>
+<text x="1460" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">多轮汇总</text>
+<text x="1460" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">中位数和范围</text>
+<rect x="1718" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1736,1243) scale(1.5833)" fill="none" stroke="#505A67" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="3.5" width="15" height="17" rx="2.2" fill="#E9ECF0"/><path d="M8 8.6l1.4 1.4 2.4-2.6M8 14.2l1.4 1.4 2.4-2.6M14 9h3M14 14.6h3"/></g>
+<text x="1755" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">方案先定</text>
+<text x="1755" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">指标和配置先提交</text>
+<rect x="1968" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(1986,1243) scale(1.5833)" fill="none" stroke="#6A50CF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="6.6" r="3" fill="#EDE8FB"/><circle cx="6" cy="16.6" r="3" fill="#EDE8FB"/><circle cx="18" cy="16.6" r="3" fill="#EDE8FB"/><path d="M10.4 9.2L7.6 14M13.6 9.2l2.8 4.8M9 16.6h6"/></g>
+<text x="2005" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">三个引擎</text>
+<text x="2005" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">Fugue / vLLM / SGLang</text>
+<text x="2005" y="1362" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">七组配置，逐个启动</text>
+<rect x="2218" y="1225" width="74" height="74" rx="15" fill="#fff" stroke="#E1E4E9" stroke-width="1" filter="url(#sh)"/>
+<g transform="translate(2236,1243) scale(1.5833)" fill="none" stroke="#257DE0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 19.6v-6M10 19.6V8.6M14.5 19.6v-8M19 19.6V5.2" stroke-width="2.6"/></g>
+<text x="2255" y="1325" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1F2329" text-anchor="middle">对比结果</text>
+<text x="2255" y="1345" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">前台 TTFT p95</text>
+<text x="2255" y="1362" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12" font-weight="400" fill="#6B737D" text-anchor="middle">后台吞吐</text>
+<!-- 连线文字 -->
+<text x="425" y="472" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">/v1/chat/completions</text>
+<text x="425" y="170" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">SSE 流 / 一次性 JSON</text>
+<text x="930" y="430" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle" stroke="#F1F6FD" stroke-width="5" stroke-linejoin="round" paint-order="stroke">入队</text>
+<text x="1200" y="430" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle" stroke="#F1F6FD" stroke-width="5" stroke-linejoin="round" paint-order="stroke">取队头</text>
+<text x="930" y="170" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle" stroke="#F1F6FD" stroke-width="5" stroke-linejoin="round" paint-order="stroke">取 Event</text>
+<text x="1970" y="350" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">logits</text>
+<text x="1560" y="170" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">每个 token 推一个 Event；结束时推 done</text>
+<text x="1560" y="241" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">没结束的请求进入下一个 step</text>
+<text x="1330" y="582" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">交互请求放不下</text>
+<text x="1330" y="600" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">踢一个后台请求</text>
+<text x="1200" y="670" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle" stroke="#F1F6FD" stroke-width="5" stroke-linejoin="round" paint-order="stroke">放回队列</text>
+<text x="1401" y="690" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#00806A" text-anchor="middle" stroke="#F1EEFC" stroke-width="5" stroke-linejoin="round" paint-order="stroke">KV 停放</text>
+<text x="1550" y="632" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#00806A" text-anchor="start" stroke="#E3F6F1" stroke-width="5" stroke-linejoin="round" paint-order="stroke">复用前缀，零拷贝</text>
+<text x="1950" y="650" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="end" stroke="#E3F6F1" stroke-width="5" stroke-linejoin="round" paint-order="stroke">读写 KV</text>
+<text x="1750" y="690" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#00806A" text-anchor="middle">请求结束后 KV 留下</text>
+<text x="1550" y="860" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">删最久没用的</text>
+<text x="1950" y="860" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="end">加 64 个 cell</text>
+<text x="1750" y="940" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">KV 用完：先淘汰缓存</text>
+<text x="1330" y="969" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">还不够：踢</text>
+<text x="1330" y="987" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">排在最后的请求</text>
+<text x="2117" y="430" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">C API</text>
+<text x="2280" y="606" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">启动时加载</text>
+<text x="1200" y="922" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">每个 step</text>
+<text x="1200" y="939" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">前后发布</text>
+<text x="425" y="690" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">每 200 ms 拉一次增量</text>
+<text x="930" y="690" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle" stroke="#F1F6FD" stroke-width="5" stroke-linejoin="round" paint-order="stroke">只读快照</text>
+<text x="930" y="940" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle" stroke="#F1F6FD" stroke-width="5" stroke-linejoin="round" paint-order="stroke">只读快照</text>
+<text x="185" y="940" font-family="'SFMono-Regular',Menlo,Consolas,'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',monospace" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">PromQL</text>
+<text x="425" y="940" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="middle">每 2 秒抓指标</text>
+<text x="2242" y="150" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">交互请求</text>
+<text x="2242" y="175" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">后台请求</text>
+<text x="2242" y="200" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">KV 复用</text>
+<text x="2242" y="225" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">调用 / 数据流向</text>
+<text x="2242" y="250" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">监控</text>
+<text x="2242" y="282" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#3C434C" text-anchor="start">默认关闭，参数打开</text>
+</svg>
