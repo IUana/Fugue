@@ -1,6 +1,7 @@
 #include "bg_share.h"
 #include "metrics.h"
 #include "request_queue.h"
+#include "tokenizer.h"
 #include "utf8.h"
 
 #include <chrono>
@@ -35,6 +36,15 @@ std::shared_ptr<Request> make_req(Priority p, uint64_t id, Clock::time_point t_s
 using Bg = RequestQueue::Background;
 
 const auto kAlwaysFits = [](const Request &) { return true; };
+
+void test_json_answer_prefix() {
+    // the end of the Qwen3 template, as it is stored in the model file
+    CHECK(json_answer_prefix(R"({{- '<|im_start|>assistant\n' }}{%- if enable_thinking is defined and enable_thinking is false %}{{- '<think>\n\n</think>\n\n' }}{%- endif %})") ==
+          "<think>\n\n</think>\n\n");
+    CHECK(json_answer_prefix(R"({{- '<|im_start|>assistant\n' }})").empty());          // Qwen2.5
+    CHECK(json_answer_prefix(R"({{ '<|Assistant|><think>\n' }})").empty());           // always thinks: no way to turn it off
+    CHECK(json_answer_prefix("chatml").empty());
+}
 
 void test_utf8_complete_prefix() {
     const std::string ni    = "\xE4\xBD\xA0";     // U+4F60, 3 bytes
@@ -397,6 +407,7 @@ void test_histogram_text() {
 } // namespace
 
 int main() {
+    test_json_answer_prefix();
     test_utf8_complete_prefix();
     test_utf8_invalid_bytes_pass_through();
     test_queue_capacity_and_close();

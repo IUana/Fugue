@@ -4,15 +4,21 @@
 
 namespace fugue {
 
+std::string json_answer_prefix(const std::string & chat_template) {
+    // The template is Jinja source, so its line breaks are written as backslash-n.
+    return chat_template.find("<think>\\n\\n</think>\\n\\n") == std::string::npos ? "" : "<think>\n\n</think>\n\n";
+}
+
 Tokenizer::Tokenizer(const llama_model * model)
     : vocab_(llama_model_get_vocab(model)),
       tmpl_(llama_model_chat_template(model, nullptr)) {
     if (tmpl_ == nullptr) {
         tmpl_ = "chatml";
     }
+    json_prefix_ = json_answer_prefix(tmpl_);
 }
 
-bool Tokenizer::encode_chat(const std::vector<ChatMessage> & msgs, std::vector<llama_token> & out, std::string & err) const {
+bool Tokenizer::encode_chat(const std::vector<ChatMessage> & msgs, bool json, std::vector<llama_token> & out, std::string & err) const {
     std::vector<llama_chat_message> chat;
     chat.reserve(msgs.size());
     for (const auto & m : msgs) {
@@ -30,15 +36,20 @@ bool Tokenizer::encode_chat(const std::vector<ChatMessage> & msgs, std::vector<l
         return false;
     }
 
+    std::string text(buf.data(), static_cast<size_t>(n));
+    if (json) {
+        text += json_prefix_;
+    }
+    const auto len = static_cast<int32_t>(text.size());
+
     // A negative return is minus the needed size; INT32_MIN means overflow and cannot be negated.
-    const char *  text = buf.data();
-    const int32_t need = llama_tokenize(vocab_, text, n, nullptr, 0, true, true);
+    const int32_t need = llama_tokenize(vocab_, text.data(), len, nullptr, 0, true, true);
     if (need >= 0 || need == INT32_MIN) {
         err = need == 0 ? "prompt produced no tokens" : "failed to tokenize the prompt";
         return false;
     }
     out.resize(static_cast<size_t>(-need));
-    if (llama_tokenize(vocab_, text, n, out.data(), -need, true, true) < 0) {
+    if (llama_tokenize(vocab_, text.data(), len, out.data(), -need, true, true) < 0) {
         err = "failed to tokenize the prompt";
         return false;
     }

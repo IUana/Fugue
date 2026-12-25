@@ -66,7 +66,7 @@ std::shared_ptr<Request> make(const Engine & e, const std::string & system, cons
     }
     msgs.push_back({"user", user});
     std::string err;
-    CHECK(e.tokenizer().encode_chat(msgs, r->prompt, err));
+    CHECK(e.tokenizer().encode_chat(msgs, json, r->prompt, err));
     r->max_tokens           = max_tokens;
     r->priority             = prio;
     r->sampling.temperature = 0.0f;

@@ -334,7 +334,7 @@ void HttpServer::handle_chat(const httplib::Request & http_req, httplib::Respons
     }
 
     // Tokenize here so the engine thread spends its time only on the model.
-    if (!engine_.tokenizer().encode_chat(msgs, req->prompt, err)) {
+    if (!engine_.tokenizer().encode_chat(msgs, req->sampling.json, req->prompt, err)) {
         send_error(res, 400, err);
         return;
     }
