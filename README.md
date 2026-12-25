@@ -59,7 +59,7 @@ src/
   llama_handles.h     unique_ptr + 自定义 deleter 的 RAII 封装
   utf8.h              按完整 UTF-8 字符切分 token 片段
 tests/test_basics.cpp 队列调度规则、后台保底、通道、UTF-8、直方图格式（不需要模型）
-tests/test_engine.cpp 真模型上的前缀复用、抢占、后台保底、乐观分配、JSON、取消（FUGUE_TEST_MODEL）
+tests/test_engine.cpp 真模型上的前缀复用、抢占、后台保底、乐观分配、JSON、取消，以及 HTTP 层的排队名额和线程数（FUGUE_TEST_MODEL）
 bench/bench.py        压测：closed / mixed（固定窗口）两种模式，多轮，ITL，采样 /metrics
 bench/agent_workload.py  按 Orbit 结构构造的 Agent 负载：多轮对话 + 四类后台 JSON 任务
 bench/run_experiments.sh 指标 ①–⑤ 的完整实验，结果写到 results/
@@ -114,7 +114,7 @@ bash scripts/download_model.sh       # 默认 Qwen2.5-0.5B-Instruct Q4_K_M，约
 | `--preempt` | 关 | 交互请求可以抢占运行中的后台请求 |
 | `--kv-alloc` | conservative | `optimistic`：只预留 prompt + `--kv-chunk`，按需增长 |
 | `--kv-chunk` | 64 | 乐观分配每次增长的 cell 数 |
-| `--queue` | 64 | 排队上限，超过返回 429 |
+| `--queue` | 64 | 交互和后台各自的排队上限，超过时只有这一类返回 429；`--fifo` 时两类合计 |
 
 ```bash
 # 流式
@@ -396,10 +396,11 @@ prefill 和 decode 用同一套逻辑（「把 KV 补到输入长度」），所
 14. **prefill 预算按 step 算，不按 slot 算**：它限制的是「这个 step 让正在吐字的序列多等多久」。chunk 越小，decode 越平滑（ITL 越稳），但长 prompt 的 TTFT 越长，prefill 的 batch 效率也越低。
 15. **统一 KV 池 vs 按序列切分**（`--kv-split`）：统一池（默认）让短请求和长请求共享容量，也是零拷贝前缀共享的前提；代价见第 5 条。llama.cpp 分配 cell 时不要求连续（`find_slot(ubatch, cont=false)`），所以统一池不会因碎片而分配失败，按 token 数记账就够了。
 16. **批处理下 greedy 输出可能变**：同一个 prompt 单独跑和跟别的请求一起跑，greedy 输出可能不同。原因和第 6 条相同：batch 组成不同，矩阵乘的累加顺序就不同，top-2 logits 很接近时 argmax 会翻转（batch invariance 问题）。第 2 周实测：`--slots 8` 一个一个跑与 `--slots 1` 结果 8/8 一致，8 个一起跑只有 5~6/8 一致，输出仍然通顺切题，不是隔离 bug。
+17. **排队名额按类别分开**：交互和后台各有 `--queue` 个名额。原来两类共用，优先级在入队之后才起作用，后台排满后交互请求直接收到 429。没有选「共用总数、给交互预留一部分」，因为那样交互请求仍能占满全部名额，后台连队都排不上，而第 13 条的保底只对已经入队的请求有效。被抢占的请求回队列时不受上限限制，但只计入后台。没标优先级的请求算交互。
 
 **HTTP 层与并发**：
 
-1. **线程池容量**：cpp-httplib 是阻塞模型，排队中的请求也占着一个 worker，所以 worker 上限设为 `slots + queue + 32`。等待 worker 的连接也有上限，超出直接关闭。
+1. **线程池容量**：cpp-httplib 是阻塞模型，排队中的请求也占着一个 worker，所以 worker 上限设为 `2 × (slots + queue) + 32`。最坏情况是后台占满 slot 和自己的队列，随后运行中的后台全被抢占回队列，交互请求再占满 slot 和自己的队列。等待 worker 的连接也有上限，超出直接关闭。
 2. **请求体上限 8 MiB、读超时 5 s**。
 3. **优雅退出的顺序**：`engine.stop()`（运行中的请求以 `cancelled` 结束；排队中的没开始的收到 503，被抢占过、已经输出了一部分的以 `cancelled` 结束）-> `server.wait_idle(3s)` -> `server.stop()`。
 4. **指标的线程安全**：引擎线程在每个 step 后把 gauge 快照和计数写进一个带锁的结构，HTTP 线程读快照。锁每个 step 拿几次，没有争用。
@@ -445,6 +446,5 @@ prefill 和 decode 用同一套逻辑（「把 KV 补到输入长度」），所
 - **Tool calling**：Orbit 前台迁过来的前提。需要 llama.cpp `common/` 的 Jinja 模板和输出解析（现在构建时关掉了 `LLAMA_BUILD_COMMON`）。
 - **小模型做记忆抽取的质量**：真实流量已经看出 0.5B 不够用（指标 ③ 补充），要换更大的模型，并用 Orbit 的 LongMemEval 评测衡量。
 - **用后台保底重测指标 ②**：表里的数字还是旧老化规则测的。另外要在 GPU 上测一次前台占满所有 slot 的负载，看保底本身的效果和代价。
-- **排队名额不分类**：前后台共用 `--queue` 个名额，后台排满后交互请求也会收到 429。要给交互请求留出名额。
 - **GPU 上的补充实验**：更小的 `--prefill-chunk`（验证 ITL 尾部的原因）、更多的 slot（把 KV 用满），以及缓存前缀的代价（指标 ⑤ 的结论只对 CPU 成立）。
 - **精确的共享记账**：按 cell 引用计数，让前缀共享省下的 KV 变成更高的并发。

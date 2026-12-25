@@ -47,7 +47,7 @@ void print_usage(const char * prog) {
                  "  --kv-alloc MODE       conservative: book prompt + max_tokens at admission (default)\n"
                  "                        optimistic: book prompt + --kv-chunk, grow on demand, preempt when full\n"
                  "  --kv-chunk N          cells added per optimistic growth (default 64)\n"
-                 "  --queue N             max queued requests before 429 (default 64)\n"
+                 "  --queue N             max waiting requests of each priority before 429, of both together with --fifo (default 64)\n"
                  "  --host HOST           listen address (default 127.0.0.1)\n"
                  "  --port PORT           listen port (default 8080)\n"
                  "  -v, --verbose         print llama.cpp info logs\n",
@@ -187,14 +187,10 @@ int main(int argc, char ** argv) {
         quiet_llama_logs();
     }
 
-    fugue::HttpOptions http_opts;
-    http_opts.max_threads       = static_cast<size_t>(args.engine.n_slots) + args.engine.queue_capacity + 32;
-    http_opts.max_pending_conns = http_opts.max_threads; // a burst waits briefly for a worker and gets 429, not a reset
-
     fugue::BackendGuard backend;
     try {
         fugue::Engine     engine(args.engine);
-        fugue::HttpServer server(engine, std::filesystem::path(args.engine.model_path).stem().string(), http_opts);
+        fugue::HttpServer server(engine, std::filesystem::path(args.engine.model_path).stem().string(), fugue::HttpOptions::for_engine(args.engine));
         if (!server.bind(args.host, args.port)) {
             std::fprintf(stderr, "fugue: cannot bind %s:%d\n", args.host.c_str(), args.port);
             return 1;

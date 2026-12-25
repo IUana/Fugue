@@ -35,7 +35,7 @@ struct EngineConfig {
     int         bg_share       = 10;    // percent of generated tokens background gets while interactive takes every slot
     bool        fifo           = false; // ignore priorities: submit order only, no share, no preemption by priority
     bool        kv_unified     = true; // one KV pool shared by all slots, else n_ctx / n_slots each
-    size_t      queue_capacity = 64;
+    size_t      queue_capacity = 64;   // waiting requests of each class before 429; of both together with fifo
     bool        prefix_cache   = true; // keep the KV of ended requests and reuse the longest matching prefix
     int         cache_seqs     = -1;   // extra sequence ids that only hold cached prefixes, -1 = n_slots
     bool        preempt        = false; // a waiting interactive request may evict a running background one
@@ -116,6 +116,7 @@ private:
     struct Stats {
         Stats();
         std::array<std::array<uint64_t, 4>, 2> finished{}; // [priority][stop, length, cancelled, error]
+        std::array<uint64_t, 2>                rejected{}; // 429, by Priority
         uint64_t                               prompt_tokens     = 0;
         uint64_t                               cached_tokens     = 0;
         uint64_t                               completion_tokens = 0;

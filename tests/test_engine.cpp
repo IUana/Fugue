@@ -4,13 +4,21 @@
 // FUGUE_TEST_THREADS=2, `ctest -j 8` runs them side by side, which helps a lot under sanitizers.
 
 #include "engine.h"
+#include "http_server.h"
 
+#include <httplib.h>
 #include <nlohmann/json.hpp>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -21,7 +29,7 @@
     do {                                                                                  \
         if (!(cond)) {                                                                    \
             std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
-            std::exit(1);                                                                 \
+            std::_Exit(1); /* no destructors: other threads still use the globals */      \
         }                                                                                 \
     } while (0)
 
@@ -434,6 +442,155 @@ void test_cancel_while_queued() {
     CHECK(busy_out.done);
 }
 
+// A port nobody uses. httplib sets SO_REUSEPORT, so with a fixed one, two test runs at the same
+// time would both bind it and get each other's requests.
+int free_port() {
+    const int   fd = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    socklen_t   len      = sizeof(addr);
+    addr.sin_family      = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(fd >= 0 && bind(fd, reinterpret_cast<sockaddr *>(&addr), len) == 0);
+    CHECK(getsockname(fd, reinterpret_cast<sockaddr *>(&addr), &len) == 0);
+    close(fd);
+    return ntohs(addr.sin_port);
+}
+
+// A real server on a local port, and clients that each wait for their answer in a thread.
+class HttpFixture {
+public:
+    explicit HttpFixture(const EngineConfig & cfg) : engine(cfg), server_(engine, "test", HttpOptions::for_engine(cfg)), port_(free_port()) {
+        CHECK(server_.bind("127.0.0.1", port_));
+        thread_ = std::thread([this] { server_.run(); });
+    }
+
+    // Ends every request the engine still has, like main() on SIGINT, and returns all status codes.
+    std::vector<int> stop() {
+        engine.stop();
+        CHECK(server_.wait_idle(60s));
+        std::vector<int> codes = join_clients();
+        server_.stop();
+        thread_.join();
+        return codes;
+    }
+
+    std::vector<int> join_clients() {
+        for (auto & t : clients_) {
+            t.join();
+        }
+        clients_.clear();
+        return std::move(codes_);
+    }
+
+    httplib::Result get(const char * path) const { return client().Get(path); }
+
+    httplib::Result chat(Priority prio, int max_tokens) const {
+        const nlohmann::json body = {{"messages", {{{"role", "user"}, {"content", kCount}}}}, {"max_tokens", max_tokens}, {"temperature", 0},
+                                     {"priority", priority_name(prio)}};
+        return client().Post("/v1/chat/completions", body.dump(), "application/json");
+    }
+
+    void chat_async(int n, Priority prio, int max_tokens) {
+        for (int i = 0; i < n; ++i) {
+            clients_.emplace_back([=, this_ = this] {
+                const auto                  r = this_->chat(prio, max_tokens);
+                std::lock_guard<std::mutex> lk(this_->mu_);
+                this_->codes_.push_back(r ? r->status : -1);
+            });
+        }
+    }
+
+    // Waits until ok() holds. No client may have been turned away before that.
+    template <class Ok>
+    void wait_for(Ok && ok) {
+        for (int i = 0; !ok(); ++i) {
+            CHECK(i < 6000);
+            std::this_thread::sleep_for(100ms);
+            std::lock_guard<std::mutex> lk(mu_);
+            CHECK(codes_.empty());
+        }
+    }
+
+    Engine engine;
+
+private:
+    httplib::Client client() const {
+        httplib::Client c("127.0.0.1", port_);
+        c.set_read_timeout(600, 0);
+        return c;
+    }
+
+    HttpServer               server_;
+    int                      port_;
+    std::thread              thread_;
+    std::vector<std::thread> clients_;
+    std::mutex               mu_;
+    std::vector<int>         codes_;
+};
+
+// The engine does not run at first, so requests only fill the queue.
+void test_http_queue_places() {
+    constexpr int kPlaces = 40;
+    auto          cfg     = base_config();
+    cfg.queue_capacity    = kPlaces;
+    HttpFixture f(cfg);
+
+    f.chat_async(kPlaces, Priority::kBackground, 1);
+    f.wait_for([&] { return f.engine.queued() == kPlaces; });
+    auto r = f.chat(Priority::kBackground, 1);
+    CHECK(r && r->status == 429 && r->body.find("background queue is full") != std::string::npos);
+
+    f.chat_async(kPlaces, Priority::kInteractive, 1); // regression: a full background queue used to turn these away
+    f.wait_for([&] { return f.engine.queued() == 2 * kPlaces; });
+    r = f.chat(Priority::kInteractive, 1);
+    CHECK(r && r->status == 429 && r->body.find("interactive queue is full") != std::string::npos);
+
+    const auto m = f.engine.metrics_text();
+    CHECK(m.find("fugue_requests_rejected_total{priority=\"interactive\"} 1\n") != std::string::npos);
+    CHECK(m.find("fugue_requests_rejected_total{priority=\"background\"} 1\n") != std::string::npos);
+
+    f.engine.start();
+    const auto codes = f.join_clients();
+    CHECK(codes.size() == 2 * kPlaces && std::all_of(codes.begin(), codes.end(), [](int c) { return c == 200; }));
+    f.stop();
+}
+
+// As many unfinished requests as there can be, see HttpOptions::for_engine(). Each holds an HTTP
+// worker, and still one must be left to answer.
+void test_http_workers_at_worst() {
+    constexpr int kN   = 40;
+    auto          cfg  = base_config();
+    cfg.n_ctx          = 8192;
+    cfg.n_slots        = kN;
+    cfg.queue_capacity = kN;
+    cfg.preempt        = true;
+    HttpFixture f(cfg);
+    f.engine.start();
+
+    const auto state_is = [&](int run_fg, int run_bg, size_t queued) {
+        const auto g = f.engine.gauges();
+        return g.busy[0] == run_fg && g.busy[1] == run_bg && f.engine.queued() == queued;
+    };
+    f.chat_async(kN, Priority::kBackground, 150);
+    f.wait_for([&] { return state_is(0, kN, 0); });
+    f.chat_async(kN, Priority::kBackground, 150);
+    f.wait_for([&] { return state_is(0, kN, kN); });
+    f.chat_async(kN, Priority::kInteractive, 150);
+    f.wait_for([&] { return state_is(kN, 0, 2 * kN); });
+    f.chat_async(kN, Priority::kInteractive, 150);
+    f.wait_for([&] { return state_is(kN, 0, 3 * kN); });
+
+    const auto t0 = Clock::now();
+    const auto r  = f.get("/healthz");
+    CHECK(r && r->status == 200);
+    std::printf("  %d unfinished requests, /healthz answered after %lld ms\n", 4 * kN,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()));
+    CHECK(state_is(kN, 0, 3 * kN)); // it did not have to wait for one of them
+
+    const auto codes = f.stop();
+    CHECK(codes.size() == 4 * kN && std::all_of(codes.begin(), codes.end(), [](int c) { return c == 200 || c == 503; }));
+}
+
 } // namespace
 
 int main(int argc, char ** argv) {
@@ -459,6 +616,8 @@ int main(int argc, char ** argv) {
         {"turn_keeps_its_kv", test_turn_keeps_its_kv},
         {"json_mode", test_json_mode},
         {"cancel_while_queued", test_cancel_while_queued},
+        {"http_queue_places", test_http_queue_places},
+        {"http_workers_at_worst", test_http_workers_at_worst},
     };
     std::vector<std::string> names(argv + 1, argv + argc);
     for (const auto & n : names) {

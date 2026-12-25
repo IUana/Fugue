@@ -95,7 +95,8 @@ add_executable(test_engine tests/test_engine.cpp)
 target_link_libraries(test_engine PRIVATE fugue_core)
 target_compile_options(test_engine PRIVATE ${FUGUE_WARNINGS})
 foreach (case prefix_reuse preempt_keep_kv preempt_recompute state_and_events optimistic_under_pressure
-        background_share share_under_kv_pressure turn_keeps_its_kv json_mode cancel_while_queued)
+        background_share share_under_kv_pressure turn_keeps_its_kv json_mode cancel_while_queued
+        http_queue_places http_workers_at_worst)
     add_test(NAME engine.${case} COMMAND test_engine ${case})
     if (EXISTS "${FUGUE_TEST_MODEL}")
         set_tests_properties(engine.${case} PROPERTIES ENVIRONMENT "FUGUE_TEST_MODEL=${FUGUE_TEST_MODEL}")

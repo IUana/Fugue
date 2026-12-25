@@ -170,12 +170,16 @@ SubmitResult Engine::submit(std::shared_ptr<Request> req) {
     if (stopping_.load()) {
         return SubmitResult::kStopping;
     }
-    req->t_submit = Clock::now();
+    req->t_submit   = Clock::now();
+    const size_t pi = prio_idx(req->priority);
     switch (queue_.try_push(std::move(req))) {
         case RequestQueue::PushResult::kOk:
             return SubmitResult::kOk;
-        case RequestQueue::PushResult::kFull:
+        case RequestQueue::PushResult::kFull: {
+            std::lock_guard<std::mutex> lk(stats_mu_);
+            ++stats_.rejected[pi];
             return SubmitResult::kQueueFull;
+        }
         case RequestQueue::PushResult::kClosed:
             break;
     }
@@ -976,6 +980,10 @@ std::string Engine::metrics_text() const {
         for (size_t r = 0; r < 4; ++r) {
             prom_sample(out, "fugue_requests_finished_total", pl(i) + ",reason=\"" + kReasons[r] + "\"", static_cast<double>(st.finished[i][r]));
         }
+    }
+    prom_header(out, "fugue_requests_rejected_total", "counter", "Requests answered with 429 because the queue was full.");
+    for (size_t i = 0; i < 2; ++i) {
+        prom_sample(out, "fugue_requests_rejected_total", pl(i), static_cast<double>(st.rejected[i]));
     }
     counter("fugue_prompt_tokens_total", "Prompt tokens of admitted requests.", st.prompt_tokens);
     counter("fugue_prompt_cached_tokens_total", "Prompt tokens served from the prefix cache.", st.cached_tokens);

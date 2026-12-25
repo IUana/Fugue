@@ -13,12 +13,14 @@
 namespace fugue {
 
 // Bounded two-class queue between HTTP workers (producers) and the engine thread (consumer).
-// When it is full, try_push fails and the caller answers 429 instead of growing memory.
+// Each class may hold `capacity` waiting requests. When its class is full, try_push fails and the
+// caller answers 429 instead of growing memory. The classes do not share places, so a full
+// background queue never turns an interactive request away, nor the other way round.
 //
 // Order: interactive before background, and by submit time within a class. How long a request
 // has waited does not matter, because that grows with the queue, not with how little background
 // gets. The engine decides when background may go first (see BackgroundShare). `fifo` ignores the
-// classes and orders by submit time only.
+// classes: it orders by submit time only, and `capacity` limits both together.
 class RequestQueue {
 public:
     enum class PushResult { kOk, kFull, kClosed };
@@ -38,7 +40,7 @@ public:
             if (closed_) {
                 return PushResult::kClosed;
             }
-            if (interactive_.size() + background_.size() >= capacity_) {
+            if ((fifo_ ? interactive_.size() + background_.size() : deque_of(*req).size()) >= capacity_) {
                 return PushResult::kFull;
             }
             deque_of(*req).push_back(std::move(req));

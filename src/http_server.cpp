@@ -224,6 +224,15 @@ HttpServer::InFlight::~InFlight() {
     srv_.idle_cv_.notify_all();
 }
 
+HttpOptions HttpOptions::for_engine(const EngineConfig & cfg) {
+    HttpOptions o;
+    // Unfinished requests at worst: background fills the slots and its queue, then interactive
+    // requests preempt all of it, take the slots and fill their own queue as well.
+    o.max_threads       = 2 * (static_cast<size_t>(cfg.n_slots) + cfg.queue_capacity) + 32;
+    o.max_pending_conns = o.max_threads; // a burst waits briefly for a worker and gets 429, not a reset
+    return o;
+}
+
 HttpServer::HttpServer(Engine & engine, std::string model_name, const HttpOptions & opts)
     : engine_(engine),
       model_name_(std::move(model_name)) {
@@ -336,7 +345,8 @@ void HttpServer::handle_chat(const httplib::Request & http_req, httplib::Respons
             break;
         case SubmitResult::kQueueFull:
             res.set_header("Retry-After", "1");
-            send_error(res, 429, "request queue is full", "rate_limit_error");
+            send_error(res, 429, engine_.config().fifo ? "the request queue is full" : std::string("the ") + priority_name(req->priority) + " queue is full",
+                       "rate_limit_error");
             return;
         case SubmitResult::kStopping:
             send_error(res, 503, "server is shutting down", "server_error");

@@ -61,16 +61,32 @@ void test_utf8_invalid_bytes_pass_through() {
 }
 
 void test_queue_capacity_and_close() {
-    RequestQueue q(2);
-    CHECK(q.try_push(make_req(Priority::kInteractive, 1)) == RequestQueue::PushResult::kOk);
-    CHECK(q.try_push(make_req(Priority::kBackground, 2)) == RequestQueue::PushResult::kOk);
-    CHECK(q.try_push(make_req(Priority::kInteractive, 3)) == RequestQueue::PushResult::kFull);
+    using R = RequestQueue::PushResult;
+    // Each class has its own places: a full one turns away only its own requests.
+    for (const auto full : {Priority::kBackground, Priority::kInteractive}) {
+        const auto   other = full == Priority::kBackground ? Priority::kInteractive : Priority::kBackground;
+        RequestQueue q(2);
+        CHECK(q.try_push(make_req(full, 1)) == R::kOk);
+        CHECK(q.try_push(make_req(full, 2)) == R::kOk);
+        CHECK(q.requeue(make_req(full, 3))); // a preempted request may exceed the limit, but only that of its class
+        CHECK(q.try_push(make_req(full, 4)) == R::kFull);
+        CHECK(q.try_push(make_req(other, 5)) == R::kOk);
+        CHECK(q.try_push(make_req(other, 6)) == R::kOk);
+        CHECK(q.try_push(make_req(other, 7)) == R::kFull);
+        CHECK(q.size(full) == 3 && q.size(other) == 2);
+    }
+
+    // FIFO ignores the classes, so they share the places.
+    RequestQueue q(2, /*fifo=*/true);
+    CHECK(q.try_push(make_req(Priority::kInteractive, 1)) == R::kOk);
+    CHECK(q.try_push(make_req(Priority::kBackground, 2)) == R::kOk);
+    CHECK(q.try_push(make_req(Priority::kInteractive, 3)) == R::kFull);
     CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 1);
-    CHECK(q.try_push(make_req(Priority::kInteractive, 4)) == RequestQueue::PushResult::kOk);
+    CHECK(q.try_push(make_req(Priority::kInteractive, 4)) == R::kOk);
 
     q.close();
     CHECK(!q.wait_nonempty());
-    CHECK(q.try_push(make_req(Priority::kInteractive, 5)) == RequestQueue::PushResult::kClosed);
+    CHECK(q.try_push(make_req(Priority::kInteractive, 5)) == R::kClosed);
     CHECK(q.drain().size() == 2);
     CHECK(q.size() == 0);
 }

@@ -13,15 +13,18 @@
 namespace fugue {
 
 class Engine;
+struct EngineConfig;
 
 struct HttpOptions {
     // cpp-httplib is a blocking thread pool: every open connection, queued requests included,
-    // holds one worker. Keep this >= slots + queue capacity + headroom, or 429 and /healthz
-    // never get a worker under load.
+    // holds one worker. With too few of them, 429 and /healthz never get a worker under load,
+    // so take the limits from for_engine().
     size_t max_threads       = 96;
     size_t max_pending_conns = 96;      // accepted connections waiting for a worker; beyond this they are closed
     size_t max_body_bytes    = 8 << 20; // 8 MiB
     int    read_timeout_sec  = 5;
+
+    static HttpOptions for_engine(const EngineConfig & cfg);
 };
 
 // OpenAI-compatible HTTP front end.
