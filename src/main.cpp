@@ -37,7 +37,9 @@ void print_usage(const char * prog) {
                  "  --slots N             sequences decoded together (default 4)\n"
                  "  --reserved N          slots kept free of background requests (default 1, 0 with one slot)\n"
                  "  --prefill-chunk N     max prompt tokens per step (default 256)\n"
-                 "  --aging-ms N          background wait after which it goes before interactive (default 5000)\n"
+                 "  --bg-share N          percent of generated tokens background still gets while interactive requests\n"
+                 "                        take every slot, 0 = none, it can starve (default 10, max 50)\n"
+                 "  --fifo                ignore priorities and run requests in submit order\n"
                  "  --kv-split            give each slot n_ctx/slots cells instead of one shared pool\n"
                  "  --no-prefix-cache     drop the KV of ended requests instead of reusing matching prefixes\n"
                  "  --cache-seqs N        extra sequences that only hold cached prefixes (default = slots, 0 with --kv-split)\n"
@@ -96,8 +98,12 @@ bool parse_args(int argc, char ** argv, Args & a) {
                 reserved_set = true;
             } else if (k == "--prefill-chunk") {
                 e.prefill_chunk = parse_int(k, value(), 1, 1 << 16);
+            } else if (k == "--bg-share") {
+                e.bg_share = parse_int(k, value(), 0, 50);
+            } else if (k == "--fifo") {
+                e.fifo = true;
             } else if (k == "--aging-ms") {
-                e.aging_ms = parse_int(k, value(), 0, 3600 * 1000);
+                throw std::invalid_argument("--aging-ms was removed: use --bg-share N, or --fifo instead of --aging-ms 0");
             } else if (k == "--kv-split") {
                 e.kv_unified = false;
             } else if (k == "--no-prefix-cache") {
@@ -140,6 +146,9 @@ bool parse_args(int argc, char ** argv, Args & a) {
         }
         if (e.n_batch < e.n_slots) {
             throw std::invalid_argument("--batch must be at least --slots");
+        }
+        if (e.fifo && e.preempt) {
+            throw std::invalid_argument("--preempt needs priorities, drop --fifo");
         }
         if (!e.kv_unified && e.kv_alloc == fugue::KvAlloc::kOptimistic) {
             throw std::invalid_argument("--kv-alloc optimistic needs the shared KV pool, drop --kv-split");

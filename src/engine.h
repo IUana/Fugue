@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bg_share.h"
 #include "engine_state.h"
 #include "llama_handles.h"
 #include "metrics.h"
@@ -31,7 +32,8 @@ struct EngineConfig {
     int         n_slots        = 4;   // sequences decoded together
     int         n_reserved     = 1;   // slots background requests may not take
     int         prefill_chunk  = 256; // max prompt tokens added per step
-    int         aging_ms       = 5000;
+    int         bg_share       = 10;    // percent of generated tokens background gets while interactive takes every slot
+    bool        fifo           = false; // ignore priorities: submit order only, no share, no preemption by priority
     bool        kv_unified     = true; // one KV pool shared by all slots, else n_ctx / n_slots each
     size_t      queue_capacity = 64;
     bool        prefix_cache   = true; // keep the KV of ended requests and reuse the longest matching prefix
@@ -76,6 +78,8 @@ public:
         int                kv_used       = 0; // tokens held by all sequences, a shared cell counts once per sequence
         int                cached_seqs   = 0;
         int                cached_tokens = 0;
+        uint64_t           bg_turns      = 0;
+        bool               bg_turn       = false;
     };
     Gauges      gauges() const;
     size_t      queued() const { return queue_.size(); }
@@ -132,11 +136,16 @@ private:
         EventLog                               events{1024};
     };
 
+    RequestQueue::Background background_rule() const;
+    // The running background request that uses up the current background turn, or nullptr. It may
+    // not be evicted; else admit() would evict the request it has just let in, forever.
+    const Slot * protected_background() const;
+
     void loop();
     void admit();
     Plan plan(const Request & req) const;
     void start_slot(Slot & s, std::shared_ptr<Request> req, const Plan & p);
-    bool try_preempt(bool background_allowed);
+    bool try_preempt(RequestQueue::Background bg);
     void preempt(Slot & s, uint64_t by); // by: id of the request that needs the room
     void grow_kv();
     void step();
@@ -175,6 +184,7 @@ private:
     int                        n_batch_   = 0;
     int                        n_vocab_   = 0;
     int                        n_busy_    = 0; // engine thread only
+    BackgroundShare            share_;         // engine thread only
 
     const Clock::time_point t_start_ = Clock::now();
 

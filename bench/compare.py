@@ -39,8 +39,8 @@ SMI = "/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-s
 
 # name -> (engine, extra server flags, bench.py flags)
 CONFIGS = {
-    "fugue-fifo": ("fugue", ["--slots", str(CAP), "--aging-ms", "0"], ["--no-priority"]),
-    "fugue-preempt": ("fugue", ["--slots", str(CAP), "--aging-ms", "60000", "--preempt"], []),
+    "fugue-fifo": ("fugue", ["--slots", str(CAP), "--fifo"], ["--no-priority"]),
+    "fugue-preempt": ("fugue", ["--slots", str(CAP), "--preempt"], []),
     "vllm-default": ("vllm", ["--max-num-seqs", str(CAP)], ["--no-priority"]),
     "vllm-priority": ("vllm", ["--max-num-seqs", str(CAP), "--scheduling-policy", "priority"], []),
     "vllm-priority-cap64": ("vllm", ["--max-num-seqs", "64", "--scheduling-policy", "priority"], []),

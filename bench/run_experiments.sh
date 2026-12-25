@@ -64,10 +64,10 @@ if want m2; then
       --label "m2 $label" | grep -vE "^median"
     stop_server
   }
-  # --aging-ms 0 turns the priority queue into plain FIFO. Prompts are unique, so the prefix
+  # --fifo runs requests in submit order and ignores priorities. Prompts are unique, so the prefix
   # cache only matters for the last configuration, where it keeps a preempted request's KV.
-  run_m2 "serial FIFO"                 --slots 1 --aging-ms 0 --no-prefix-cache
-  run_m2 "batching, FIFO"              --slots 4 --reserved 0 --prefill-chunk 512 --aging-ms 0 --no-prefix-cache
+  run_m2 "serial FIFO"                 --slots 1 --fifo --no-prefix-cache
+  run_m2 "batching, FIFO"              --slots 4 --reserved 0 --prefill-chunk 512 --fifo --no-prefix-cache
   run_m2 "+ priority"                  --slots 4 --reserved 0 --prefill-chunk 512 --no-prefix-cache
   run_m2 "+ reserved slot"             --slots 4 --reserved 1 --prefill-chunk 512 --no-prefix-cache
   run_m2 "+ chunked prefill 64"        --slots 4 --reserved 1 --prefill-chunk 64 --no-prefix-cache

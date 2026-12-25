@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <tuple>
 
 namespace fugue {
 
@@ -93,7 +94,8 @@ Engine::Stats::Stats()
 
 Engine::Engine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
-      queue_(cfg_.queue_capacity, std::chrono::milliseconds(cfg_.aging_ms)) {
+      share_(cfg_.fifo ? 0 : cfg_.bg_share),
+      queue_(cfg_.queue_capacity, cfg_.fifo) {
     if (!cfg_.kv_unified && cfg_.kv_alloc == KvAlloc::kOptimistic) {
         throw std::runtime_error("optimistic KV allocation needs the shared KV pool");
     }
@@ -192,6 +194,10 @@ void Engine::loop() {
         admit();
         publish(); // a step can take long, so show admissions and preemptions before it runs
         step();
+        if (queue_.size(Priority::kBackground) == 0 &&
+            std::none_of(slots_.begin(), slots_.end(), [](const Slot & s) { return s.busy() && s.req->priority == Priority::kBackground; })) {
+            share_.reset();
+        }
         publish();
     }
     for (auto & s : slots_) {
@@ -295,30 +301,46 @@ bool Engine::seq_trim(llama_seq_id id, int n) {
     return true;
 }
 
-void Engine::admit() {
-    for (;;) {
-        Slot * free_slot = nullptr;
-        int    n_bg      = 0;
-        for (auto & s : slots_) {
-            if (!s.busy()) {
-                free_slot = free_slot ? free_slot : &s;
-            } else if (s.req->priority == Priority::kBackground) {
-                ++n_bg;
+RequestQueue::Background Engine::background_rule() const {
+    int n_bg = 0;
+    for (const auto & s : slots_) {
+        n_bg += s.busy() && s.req->priority == Priority::kBackground ? 1 : 0;
+    }
+    if (n_bg >= cfg_.n_slots - cfg_.n_reserved) {
+        return RequestQueue::Background::kBlocked;
+    }
+    // One running background request is enough for its turn.
+    return share_.turn() && n_bg == 0 ? RequestQueue::Background::kFirst : RequestQueue::Background::kYields;
+}
+
+const Engine::Slot * Engine::protected_background() const {
+    const Slot * first = nullptr;
+    if (share_.turn()) {
+        for (const auto & s : slots_) {
+            if (s.busy() && s.req->priority == Priority::kBackground && (!first || s.req->t_submit < first->req->t_submit)) {
+                first = &s;
             }
         }
-        const bool bg_allowed = n_bg < cfg_.n_slots - cfg_.n_reserved;
+    }
+    return first;
+}
+
+void Engine::admit() {
+    for (;;) {
+        const auto free_slot = std::find_if(slots_.begin(), slots_.end(), [](const Slot & s) { return !s.busy(); });
+        const auto bg        = background_rule();
 
         // A cancelled head leaves even without a free slot; any other head needs a slot and room in the KV pool.
         Plan p;
-        auto req = queue_.pop_next(bg_allowed, [&](const Request & r) {
-            if (free_slot == nullptr) {
+        auto req = queue_.pop_next(bg, [&](const Request & r) {
+            if (free_slot == slots_.end()) {
                 return false;
             }
             p = plan(r);
             return p.fits;
         });
         if (!req) {
-            if (try_preempt(bg_allowed)) {
+            if (try_preempt(bg)) {
                 continue;
             }
             return;
@@ -466,19 +488,17 @@ void Engine::start_slot(Slot & s, std::shared_ptr<Request> req, const Plan & p) 
     stats_.recomputed_tokens += static_cast<uint64_t>(redo);
 }
 
-bool Engine::try_preempt(bool background_allowed) {
-    if (!cfg_.preempt) {
+bool Engine::try_preempt(RequestQueue::Background bg) {
+    if (!cfg_.preempt || cfg_.fifo) {
         return false;
     }
-    const auto head = queue_.peek_next(background_allowed);
+    const auto head = queue_.peek_next(bg);
     if (!head || head->cancelled.load() || head->priority != Priority::kInteractive) {
         return false;
     }
-    // Only a request later than the head in queue order may be evicted, so a background
-    // request older than the aging window keeps running.
-    const auto eligible = [&](const Slot & s) {
-        return s.busy() && s.req->priority == Priority::kBackground && queue_.vtime(*s.req) > queue_.vtime(*head);
-    };
+    // Any running background request may be evicted, except the one that uses up the background turn.
+    const Slot * keep     = protected_background();
+    const auto   eligible = [&](const Slot & s) { return s.busy() && s.req->priority == Priority::kBackground && &s != keep; };
 
     // Do not evict anything if even evicting every eligible request leaves too little KV.
     if (cfg_.kv_unified) {
@@ -493,7 +513,7 @@ bool Engine::try_preempt(bool background_allowed) {
 
     Slot * victim = nullptr;
     for (auto & s : slots_) {
-        if (eligible(s) && (!victim || queue_.vtime(*s.req) > queue_.vtime(*victim->req))) {
+        if (eligible(s) && (!victim || s.req->t_submit > victim->req->t_submit)) {
             victim = &s;
         }
     }
@@ -542,9 +562,11 @@ void Engine::preempt(Slot & s, uint64_t by) {
     }
 }
 
-// Optimistic allocation: give each decoding slot a cell for its next token. Earlier requests
-// in queue order are served first; when the pool is full, cached prefixes go first, then the
-// latest running request is preempted (possibly the one that asked).
+// Optimistic allocation: give each decoding slot a cell for its next token. The background
+// request that uses up a background turn is served first, then the others in queue order. When
+// the pool is full, cached prefixes go first, then the last running request in that order is
+// preempted (possibly the one that asked). The first one is never preempted, and the order only
+// changes after a number of generated tokens, so the engine always moves forward.
 void Engine::grow_kv() {
     std::vector<Slot *> order;
     for (auto & s : slots_) {
@@ -552,10 +574,10 @@ void Engine::grow_kv() {
             order.push_back(&s);
         }
     }
-    std::sort(order.begin(), order.end(), [this](const Slot * a, const Slot * b) {
-        const auto va = queue_.vtime(*a->req);
-        const auto vb = queue_.vtime(*b->req);
-        return va != vb ? va < vb : a->t_admit < b->t_admit;
+    const Slot * keep = protected_background();
+    const auto   rank = [&](const Slot * s) { return s == keep || cfg_.fifo ? 0 : s->req->priority == Priority::kInteractive ? 1 : 2; };
+    std::sort(order.begin(), order.end(), [&](const Slot * a, const Slot * b) {
+        return std::make_tuple(rank(a), a->req->t_submit, a->t_admit) < std::make_tuple(rank(b), b->req->t_submit, b->t_admit);
     });
 
     for (Slot * s : order) {
@@ -752,6 +774,7 @@ void Engine::sample(Slot & s) {
         return;
     }
     g.generated.push_back(tok);
+    share_.on_token(s.req->priority);
     g.tm.completion_tokens = static_cast<int>(g.generated.size());
     {
         std::lock_guard<std::mutex> lk(stats_mu_);
@@ -860,9 +883,11 @@ void Engine::publish() {
     for (size_t i = 0; i < seqs_.size(); ++i) {
         seqs[i] = {static_cast<int>(seqs_[i].tokens.size()), seqs_[i].owned, seqs_[i].last_req};
     }
-    auto queue = queue_.views();
+    auto queue = queue_.views(background_rule());
 
     Gauges gg;
+    gg.bg_turns = share_.turns();
+    gg.bg_turn  = share_.turn();
     for (const auto & s : slots_) {
         if (s.busy()) {
             ++gg.busy[prio_idx(s.req->priority)];
@@ -897,6 +922,8 @@ EngineState Engine::state(uint64_t events_since) const {
     st.cached_tokens     = stats_.cached_tokens;
     st.recomputed_tokens = stats_.recomputed_tokens;
     st.preemptions       = stats_.preemptions;
+    st.background_turns  = stats_.gauges.bg_turns;
+    st.background_turn   = stats_.gauges.bg_turn;
     st.events            = stats_.events.after(events_since);
     return st;
 }
@@ -940,6 +967,9 @@ std::string Engine::metrics_text() const {
     gauge("fugue_kv_used_cells", "Tokens held by all sequences; a shared cell counts once per sequence.", g.kv_used);
     gauge("fugue_prefix_cache_sequences", "Sequences that only hold a cached prefix.", g.cached_seqs);
     gauge("fugue_prefix_cache_cells", "Tokens held by cached prefixes.", g.cached_tokens);
+
+    gauge("fugue_background_turn", "1 while background gets its guaranteed share, else 0.", g.bg_turn ? 1 : 0);
+    counter("fugue_background_turns_total", "Times background got its guaranteed share because interactive requests had taken it.", g.bg_turns);
 
     prom_header(out, "fugue_requests_finished_total", "counter", "Requests that ended, by finish reason.");
     for (size_t i = 0; i < 2; ++i) {

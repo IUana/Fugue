@@ -1,3 +1,4 @@
+#include "bg_share.h"
 #include "metrics.h"
 #include "request_queue.h"
 #include "utf8.h"
@@ -31,6 +32,8 @@ std::shared_ptr<Request> make_req(Priority p, uint64_t id, Clock::time_point t_s
     return r;
 }
 
+using Bg = RequestQueue::Background;
+
 const auto kAlwaysFits = [](const Request &) { return true; };
 
 void test_utf8_complete_prefix() {
@@ -58,11 +61,11 @@ void test_utf8_invalid_bytes_pass_through() {
 }
 
 void test_queue_capacity_and_close() {
-    RequestQueue q(2, 1000ms);
+    RequestQueue q(2);
     CHECK(q.try_push(make_req(Priority::kInteractive, 1)) == RequestQueue::PushResult::kOk);
     CHECK(q.try_push(make_req(Priority::kBackground, 2)) == RequestQueue::PushResult::kOk);
     CHECK(q.try_push(make_req(Priority::kInteractive, 3)) == RequestQueue::PushResult::kFull);
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 1);
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 1);
     CHECK(q.try_push(make_req(Priority::kInteractive, 4)) == RequestQueue::PushResult::kOk);
 
     q.close();
@@ -73,7 +76,7 @@ void test_queue_capacity_and_close() {
 }
 
 void test_close_wakes_blocked_consumer() {
-    RequestQueue q(4, 1000ms);
+    RequestQueue q(4);
     std::thread  consumer([&] { CHECK(!q.wait_nonempty()); });
     std::this_thread::sleep_for(20ms);
     q.close();
@@ -81,92 +84,155 @@ void test_close_wakes_blocked_consumer() {
 }
 
 void test_interactive_goes_first() {
-    RequestQueue q(8, 1000ms);
+    RequestQueue q(8);
     const auto   t0 = Clock::now();
     q.try_push(make_req(Priority::kBackground, 1, t0));
     q.try_push(make_req(Priority::kInteractive, 2, t0));
     q.try_push(make_req(Priority::kInteractive, 3, t0));
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 2);
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 3);
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 1);
-    CHECK(q.pop_next(true, kAlwaysFits) == nullptr);
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 2);
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 3);
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 1);
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits) == nullptr);
 }
 
-void test_background_goes_first_only_if_much_older() {
-    RequestQueue q(8, 1000ms);
+// Regression: waiting time grows with the queue, so under the old aging rule a long background
+// queue ended up in front of interactive requests.
+void test_waiting_long_gives_no_priority() {
+    RequestQueue q(64);
     const auto   t0 = Clock::now();
-    q.try_push(make_req(Priority::kBackground, 1, t0));
-    q.try_push(make_req(Priority::kInteractive, 2, t0 + 900ms)); // inside the aging window
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 2);
-
-    q.try_push(make_req(Priority::kInteractive, 3, t0 + 1100ms)); // outside the window
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 1);
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 3);
+    for (int i = 0; i < 5; ++i) {
+        q.try_push(make_req(Priority::kBackground, 100 + i, t0 - 1h));
+    }
+    for (int i = 0; i < 5; ++i) {
+        q.try_push(make_req(Priority::kInteractive, 1 + i, t0 + i * 1s));
+        CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == static_cast<uint64_t>(1 + i));
+    }
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 100);
 }
 
-void test_zero_aging_is_fifo() {
-    RequestQueue q(8, 0ms);
+void test_background_first_when_told() {
+    RequestQueue q(8);
+    const auto   t0 = Clock::now();
+    q.try_push(make_req(Priority::kInteractive, 1, t0));
+    CHECK(q.peek_next(Bg::kFirst)->id == 1); // no background request waits
+    q.try_push(make_req(Priority::kBackground, 2, t0 + 1s));
+    CHECK(q.peek_next(Bg::kYields)->id == 1);
+    const auto never = [](const Request &) { return false; };
+    CHECK(q.pop_next(Bg::kFirst, never) == nullptr); // the interactive request may not pass it
+    CHECK(q.pop_next(Bg::kFirst, kAlwaysFits)->id == 2);
+    CHECK(q.pop_next(Bg::kFirst, kAlwaysFits)->id == 1);
+}
+
+void test_fifo_ignores_priority() {
+    RequestQueue q(8, /*fifo=*/true);
     const auto   t0 = Clock::now();
     q.try_push(make_req(Priority::kBackground, 1, t0));
     q.try_push(make_req(Priority::kInteractive, 2, t0 + 1ms));
     q.try_push(make_req(Priority::kBackground, 3, t0 + 2ms));
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 1);
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 2);
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 3);
+    const auto views = q.views(Bg::kYields);
+    for (uint64_t want = 1; want <= 3; ++want) {
+        CHECK(views[want - 1].req == want);
+        CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == want);
+    }
 }
 
-// Regression: when only background could age, a steady flow of old background requests
-// kept an interactive request waiting forever.
-void test_old_background_flow_cannot_starve_interactive() {
-    RequestQueue q(64, 1000ms);
-    const auto   t0 = Clock::now();
-    for (int i = 0; i < 5; ++i) {
-        q.try_push(make_req(Priority::kBackground, 100 + i, t0 + i * 300ms));
+void add_tokens(BackgroundShare & s, Priority p, int n) {
+    for (int i = 0; i < n; ++i) {
+        s.on_token(p);
     }
-    q.try_push(make_req(Priority::kInteractive, 1, t0 + 2000ms));
+}
 
-    // Background requests sent before t0 + 1000ms go first, then the interactive one,
-    // even though more background requests keep arriving.
-    std::vector<uint64_t> order;
-    for (int i = 0; i < 5; ++i) {
-        order.push_back(q.pop_next(true, kAlwaysFits)->id);
-        q.try_push(make_req(Priority::kBackground, 200 + i, t0 + 2500ms + i * 300ms));
+void test_share_turn_starts_and_ends() {
+    BackgroundShare s(10);
+    add_tokens(s, Priority::kInteractive, 639);
+    CHECK(!s.turn());
+    s.on_token(Priority::kInteractive);
+    CHECK(s.turn() && s.turns() == 1);
+
+    add_tokens(s, Priority::kInteractive, 5000); // what is owed has a limit, so the turn does not get longer
+    add_tokens(s, Priority::kBackground, 71);
+    CHECK(s.turn());
+    s.on_token(Priority::kBackground);
+    CHECK(!s.turn());
+
+    add_tokens(s, Priority::kBackground, 5000); // background cannot go into debt either
+    add_tokens(s, Priority::kInteractive, 639);
+    CHECK(!s.turn());
+    s.on_token(Priority::kInteractive);
+    CHECK(s.turn() && s.turns() == 2);
+}
+
+void test_share_is_not_saved_up() {
+    BackgroundShare s(10);
+    add_tokens(s, Priority::kInteractive, 639);
+    s.reset(); // no background request exists
+    add_tokens(s, Priority::kInteractive, 639);
+    CHECK(!s.turn());
+    s.on_token(Priority::kInteractive);
+    CHECK(s.turn());
+    s.reset();
+    CHECK(!s.turn());
+}
+
+void test_share_long_run() {
+    // One slot that both classes always want.
+    for (const int percent : {1, 10, 50}) {
+        BackgroundShare s(percent);
+        int             n_bg = 0;
+        constexpr int   kN   = 1000000;
+        for (int i = 0; i < kN; ++i) {
+            const auto p = s.turn() ? Priority::kBackground : Priority::kInteractive;
+            n_bg += p == Priority::kBackground ? 1 : 0;
+            s.on_token(p);
+        }
+        const double got = 100.0 * n_bg / kN;
+        CHECK(got > percent * 0.95 && got < percent * 1.05);
     }
-    CHECK((order == std::vector<uint64_t>{100, 101, 102, 103, 1}));
+
+    // Background already gets more than its share, so it never needs a turn.
+    BackgroundShare enough(10);
+    for (int i = 0; i < 100000; ++i) {
+        enough.on_token(i % 5 == 0 ? Priority::kBackground : Priority::kInteractive);
+    }
+    CHECK(enough.turns() == 0);
+
+    BackgroundShare off(0);
+    add_tokens(off, Priority::kInteractive, 1000000);
+    CHECK(!off.turn());
 }
 
 void test_background_blocked_by_reserved_slots() {
-    RequestQueue q(8, 1000ms);
+    RequestQueue q(8);
     const auto   t0 = Clock::now();
     q.try_push(make_req(Priority::kBackground, 1, t0));
-    CHECK(q.pop_next(false, kAlwaysFits) == nullptr);
+    CHECK(q.pop_next(Bg::kBlocked, kAlwaysFits) == nullptr);
 
-    q.try_push(make_req(Priority::kInteractive, 2, t0 + 5s)); // background is "older", still may not take the slot
-    CHECK(q.pop_next(false, kAlwaysFits)->id == 2);
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 1);
+    q.try_push(make_req(Priority::kInteractive, 2, t0 + 5s));
+    CHECK(q.pop_next(Bg::kBlocked, kAlwaysFits)->id == 2);
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 1);
 }
 
 void test_head_that_does_not_fit_blocks_smaller_ones() {
-    RequestQueue q(8, 1000ms);
+    RequestQueue q(8);
     const auto   t0   = Clock::now();
     const auto   fits = [](const Request & r) { return r.prompt.size() <= 10; };
     q.try_push(make_req(Priority::kInteractive, 1, t0, 100));
     q.try_push(make_req(Priority::kInteractive, 2, t0, 1));
     q.try_push(make_req(Priority::kBackground, 3, t0, 1));
-    CHECK(q.pop_next(true, fits) == nullptr);
+    CHECK(q.pop_next(Bg::kYields, fits) == nullptr);
     CHECK(q.size() == 3);
 }
 
 void test_cancelled_head_leaves_without_fitting() {
-    RequestQueue q(8, 1000ms);
+    RequestQueue q(8);
     const auto   t0  = Clock::now();
     auto         big = make_req(Priority::kInteractive, 1, t0, 100);
     q.try_push(big);
     q.try_push(make_req(Priority::kInteractive, 2, t0, 1));
     big->cancelled = true;
     const auto never = [](const Request &) { return false; };
-    CHECK(q.pop_next(false, never)->id == 1);
-    CHECK(q.pop_next(false, never) == nullptr);
+    CHECK(q.pop_next(Bg::kBlocked, never)->id == 1);
+    CHECK(q.pop_next(Bg::kBlocked, never) == nullptr);
 }
 
 void test_channel_keeps_order() {
@@ -200,7 +266,7 @@ void test_channel_keeps_order() {
 void test_many_producers_one_consumer() {
     constexpr int kProducers = 8;
     constexpr int kEach      = 200;
-    RequestQueue  q(kProducers * kEach, 1000ms);
+    RequestQueue  q(kProducers * kEach);
 
     std::vector<std::thread> producers;
     for (int p = 0; p < kProducers; ++p) {
@@ -216,7 +282,7 @@ void test_many_producers_one_consumer() {
     int               got = 0;
     while (got < kProducers * kEach) {
         CHECK(q.wait_nonempty());
-        while (auto r = q.pop_next(true, kAlwaysFits)) {
+        while (auto r = q.pop_next(Bg::kYields, kAlwaysFits)) {
             CHECK(!seen[r->id]);
             seen[r->id] = true;
             ++got;
@@ -229,7 +295,7 @@ void test_many_producers_one_consumer() {
 }
 
 void test_requeue_keeps_submit_order() {
-    RequestQueue q(2, 1000ms);
+    RequestQueue q(2);
     const auto   t0 = Clock::now();
     q.try_push(make_req(Priority::kBackground, 2, t0 + 2ms));
     q.try_push(make_req(Priority::kBackground, 3, t0 + 3ms));
@@ -237,44 +303,48 @@ void test_requeue_keeps_submit_order() {
     CHECK(q.requeue(make_req(Priority::kBackground, 1, t0 + 1ms))); // a preempted request is over capacity, still accepted
     CHECK(q.requeue(make_req(Priority::kBackground, 4, t0 + 4ms)));
     for (uint64_t want = 1; want <= 4; ++want) {
-        CHECK(q.pop_next(true, kAlwaysFits)->id == want);
+        CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == want);
     }
     q.close();
     CHECK(!q.requeue(make_req(Priority::kBackground, 5, t0)));
 }
 
 void test_peek_matches_pop() {
-    RequestQueue q(8, 1000ms);
+    RequestQueue q(8);
     const auto   t0 = Clock::now();
-    CHECK(q.peek_next(true) == nullptr);
+    CHECK(q.peek_next(Bg::kYields) == nullptr);
     q.try_push(make_req(Priority::kBackground, 1, t0));
-    CHECK(q.peek_next(false) == nullptr); // background may not take a slot
-    CHECK(q.peek_next(true)->id == 1);
+    CHECK(q.peek_next(Bg::kBlocked) == nullptr); // background may not take a slot
+    CHECK(q.peek_next(Bg::kYields)->id == 1);
     q.try_push(make_req(Priority::kInteractive, 2, t0 + 10ms));
-    CHECK(q.peek_next(true)->id == 2);
+    CHECK(q.peek_next(Bg::kYields)->id == 2);
     CHECK(q.size(Priority::kInteractive) == 1 && q.size(Priority::kBackground) == 1);
     const auto never = [](const Request &) { return false; };
-    CHECK(q.pop_next(true, never) == nullptr);
-    CHECK(q.peek_next(true)->id == 2); // a head that does not fit stays
-    CHECK(q.pop_next(true, kAlwaysFits)->id == 2);
+    CHECK(q.pop_next(Bg::kYields, never) == nullptr);
+    CHECK(q.peek_next(Bg::kYields)->id == 2); // a head that does not fit stays
+    CHECK(q.pop_next(Bg::kYields, kAlwaysFits)->id == 2);
 }
 
 void test_views_match_pop_order() {
-    RequestQueue q(8, 1000ms);
-    const auto   t0        = Clock::now();
-    auto         preempted = make_req(Priority::kBackground, 1, t0, 5);
-    preempted->gen.generated     = {7, 8};
-    preempted->gen.tm.preemptions = 1;
-    q.try_push(make_req(Priority::kBackground, 2, t0 + 100ms));
-    q.try_push(make_req(Priority::kInteractive, 3, t0 + 500ms));
-    q.try_push(make_req(Priority::kInteractive, 4, t0 + 2000ms)); // later than both background requests plus aging
-    q.requeue(preempted);
+    for (const auto bg : {Bg::kYields, Bg::kFirst}) {
+        RequestQueue q(8);
+        const auto   t0        = Clock::now();
+        auto         preempted = make_req(Priority::kBackground, 1, t0, 5);
+        preempted->gen.generated      = {7, 8};
+        preempted->gen.tm.preemptions = 1;
+        q.try_push(make_req(Priority::kBackground, 2, t0 + 100ms));
+        q.try_push(make_req(Priority::kInteractive, 3, t0 + 500ms));
+        q.try_push(make_req(Priority::kInteractive, 4, t0 + 2000ms));
+        q.requeue(preempted);
 
-    const auto views = q.views();
-    CHECK(views.size() == 4);
-    CHECK(views[1].req == 1 && views[1].prompt == 5 && views[1].generated == 2 && views[1].preemptions == 1);
-    for (const auto & v : views) {
-        CHECK(q.pop_next(true, kAlwaysFits)->id == v.req);
+        const auto views = q.views(bg);
+        CHECK(views.size() == 4);
+        const auto & v = views[bg == Bg::kFirst ? 0 : 2];
+        CHECK(v.req == 1 && v.prompt == 5 && v.generated == 2 && v.preemptions == 1);
+        for (size_t i = 0; i < views.size(); ++i) {
+            // the engine goes back to kYields once one background request runs
+            CHECK(q.pop_next(i == 0 ? bg : Bg::kYields, kAlwaysFits)->id == views[i].req);
+        }
     }
 }
 
@@ -316,9 +386,12 @@ int main() {
     test_queue_capacity_and_close();
     test_close_wakes_blocked_consumer();
     test_interactive_goes_first();
-    test_background_goes_first_only_if_much_older();
-    test_zero_aging_is_fifo();
-    test_old_background_flow_cannot_starve_interactive();
+    test_waiting_long_gives_no_priority();
+    test_background_first_when_told();
+    test_fifo_ignores_priority();
+    test_share_turn_starts_and_ends();
+    test_share_is_not_saved_up();
+    test_share_long_run();
     test_background_blocked_by_reserved_slots();
     test_head_that_does_not_fit_blocks_smaller_ones();
     test_cancelled_head_leaves_without_fitting();

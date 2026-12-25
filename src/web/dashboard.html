@@ -185,7 +185,8 @@ function setValue(id, v, unit) { $(id).replaceChildren(v, el('small', '', unit))
 function render(fresh) {
   const now = st.now_ms, c = st.config, t = st.totals;
   $('model').textContent = st.model;
-  $('config').textContent = [`${c.slots} 个 slot`, c.reserved ? `预留 ${c.reserved} 个给交互` : null, `抢占${c.preempt ? '开' : '关'}`,
+  $('config').textContent = [`${c.slots} 个 slot`, c.reserved ? `预留 ${c.reserved} 个给交互` : null,
+    c.fifo ? '先来先服务' : c.bg_share ? `后台保底 ${c.bg_share}%` : '后台不保底', `抢占${c.preempt ? '开' : '关'}`,
     `前缀缓存${c.prefix_cache ? '开' : '关'}`, `KV ${c.kv_optimistic ? '乐观' : '保守'}分配`, `prefill 每步 ≤ ${c.prefill_chunk}`].filter(Boolean).join(' · ');
 
   ttfts = ttfts.filter(x => x[0] > now - STAT_MS);
@@ -205,7 +206,7 @@ function render(fresh) {
   if (t.prompt_tokens) setValue('hit', (100 * t.cached_tokens / t.prompt_tokens).toFixed(1), '%'); else $('hit').textContent = '–';
   $('hit-d').textContent = `启动以来复用 ${fmtN(t.cached_tokens)} / ${fmtN(t.prompt_tokens)} token`;
   setValue('pre', fmtN(t.preemptions), '次');
-  $('pre-d').textContent = `启动以来，因此重算 ${fmtN(t.recomputed_tokens)} token`;
+  $('pre-d').textContent = `启动以来，因此重算 ${fmtN(t.recomputed_tokens)} token` + (t.background_turns ? `；给后台保底 ${fmtN(t.background_turns)} 次` : '');
 
   renderKv(); renderQueue(); renderLog(fresh);
 }
@@ -244,7 +245,7 @@ function renderQueue() {
   $('q').replaceChildren(...rows);
   $('q-empty').style.display = rows.length ? 'none' : '';
   const nb = st.queue.filter(q => q.priority === 'background').length;
-  $('q-d').textContent = st.queue.length ? `交互 ${st.queue.length - nb}，后台 ${nb}` : '';
+  $('q-d').textContent = [st.queue.length ? `交互 ${st.queue.length - nb}，后台 ${nb}` : '', st.background_turn ? '正在给后台保底' : ''].filter(Boolean).join(' · ');
 }
 
 function renderLog(fresh) {

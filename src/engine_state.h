@@ -97,7 +97,6 @@ struct QueueView {
     int               generated   = 0; // > 0: preempted, waiting to continue
     int               preemptions = 0;
     Clock::time_point t_submit;
-    Clock::time_point t_virtual; // queue order
 };
 
 struct EngineState {
@@ -110,6 +109,8 @@ struct EngineState {
     uint64_t                 cached_tokens     = 0;
     uint64_t                 recomputed_tokens = 0;
     uint64_t                 preemptions       = 0;
+    uint64_t                 background_turns  = 0;
+    bool                     background_turn   = false; // background is getting its guaranteed share now
     std::vector<EngineEvent> events;
 };
 

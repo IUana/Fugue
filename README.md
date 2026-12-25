@@ -27,8 +27,8 @@
 第 3 周：
 - [x] **slot 与序列解耦**：slot 是计算通道，`seq_id` 是 KV 句柄。没有 slot 持有的序列就是一条缓存的前缀
 - [x] **前缀 KV 复用**：新请求取与它前缀最长的序列。在统一 KV 池里用 `llama_memory_seq_cp` 共享（只改 cell 元数据，零拷贝），只 prefill 剩下的部分；LRU 淘汰
-- [x] **抢占**：交互请求等不到 slot 或 KV 时，踢掉排在它之后的后台请求，放回队列，保留生成进度。被抢请求的 KV 留作缓存前缀，没被淘汰的话恢复只需 1 个 decode step
-- [x] **乐观 KV 分配**（`--kv-alloc optimistic`）：只预留 prompt + 一小段，按需增长；KV 用完时先淘汰缓存，再抢占虚拟时间最晚的请求
+- [x] **抢占**：交互请求等不到 slot 或 KV 时，踢掉一个后台请求，放回队列，保留生成进度。被抢请求的 KV 留作缓存前缀，没被淘汰的话恢复只需 1 个 decode step
+- [x] **乐观 KV 分配**（`--kv-alloc optimistic`）：只预留 prompt + 一小段，按需增长；KV 用完时先淘汰缓存，再抢占排在最后的运行中请求
 - [x] **JSON 模式**：`response_format: json_object` 映射成 llama.cpp 的语法约束采样（先采样再校验，不合法才对全词表做约束）
 - [x] **`/metrics`**（Prometheus 文本格式）：队列、slot、KV、前缀命中、抢占、step 耗时、TTFT、ITL 直方图
 - [x] **实验加固**：每组 3 轮报告中位数和范围；固定时间窗口测后台吞吐；测 ITL；采样 `/metrics` 算 KV 利用率
@@ -40,6 +40,7 @@
 - [x] **CUDA 构建**（`cuda` preset），在 Qwen3-8B 上跑通
 - [x] **和 vLLM、SGLang 对比**：后台满载时，前台延迟守不守得住、代价是多少（指标 ⑥）
 - [x] **真实 Orbit 流量**：影子模式跑了 6 天，配对比较两种 prompt 布局（指标 ③ 的补充）
+- [x] **后台保底代替老化**（`--bg-share`）：前台优先，只有前台占满算力时后台才拿到保底份额，不再需要按负载调等待时间（调度器设计第 13 条）。单元测试和真模型测试已通过，GPU 上的效果还没测
 
 ## 目录
 
@@ -47,7 +48,8 @@
 src/
   main.cpp            参数解析与校验、组装、信号处理与优雅退出
   engine.h/.cpp       调度器：admit（plan -> start_slot / 抢占）-> step（grow_kv -> 组 batch -> llama_process -> 采样）
-  request_queue.h     两级优先级 + 老化的有界队列：pop_next、peek_next、requeue
+  request_queue.h     两级优先级的有界队列：pop_next、peek_next、requeue
+  bg_share.h          后台保底份额：按生成的 token 记账，决定什么时候轮到后台
   request.h           Request（含跨抢占保留的 GenState）、Event、TokenChannel
   metrics.h/.cpp      Prometheus 直方图与文本格式
   engine_state.h      看板用的状态快照和调度事件日志（只含编号、token 数和时间）
@@ -56,8 +58,8 @@ src/
   http_server.h/.cpp  /v1/chat/completions、/v1/models、/healthz、/metrics、/dashboard
   llama_handles.h     unique_ptr + 自定义 deleter 的 RAII 封装
   utf8.h              按完整 UTF-8 字符切分 token 片段
-tests/test_basics.cpp 队列调度规则、通道、UTF-8、直方图格式（不需要模型）
-tests/test_engine.cpp 真模型上的前缀复用、抢占、乐观分配、JSON、取消（FUGUE_TEST_MODEL）
+tests/test_basics.cpp 队列调度规则、后台保底、通道、UTF-8、直方图格式（不需要模型）
+tests/test_engine.cpp 真模型上的前缀复用、抢占、后台保底、乐观分配、JSON、取消（FUGUE_TEST_MODEL）
 bench/bench.py        压测：closed / mixed（固定窗口）两种模式，多轮，ITL，采样 /metrics
 bench/agent_workload.py  按 Orbit 结构构造的 Agent 负载：多轮对话 + 四类后台 JSON 任务
 bench/run_experiments.sh 指标 ①–⑤ 的完整实验，结果写到 results/
@@ -77,6 +79,7 @@ cd fugue
 git submodule update --init --depth 1   # 新 clone 时需要
 cmake --preset dev && cmake --build --preset dev -j
 ctest --preset dev                      # models/ 里有模型时会跑 test_engine，否则跳过
+FUGUE_TEST_THREADS=2 ctest --preset asan -j 8   # 真模型用例可以并行；asan 和 tsan 各约 10 分钟
 ```
 
 | preset | 用途 |
@@ -101,12 +104,13 @@ bash scripts/download_model.sh       # 默认 Qwen2.5-0.5B-Instruct Q4_K_M，约
 | `--slots` | 4 | 同时 decode 的序列数 |
 | `--reserved` | 1（单 slot 时为 0） | 后台请求不能占用的 slot 数 |
 | `--prefill-chunk` | 256 | 每个 step 最多处理多少 prompt token |
-| `--aging-ms` | 5000 | background 的虚拟到达时间加上这个值；0 等于跨类别的纯 FIFO |
+| `--bg-share` | 10 | 交互请求占满算力时，后台仍能拿到的生成 token 百分比（0–50）；0 表示不保底，后台可能饿死 |
+| `--fifo` | 关 | 忽略优先级，按提交时间先来先服务，用作实验基线；不能和 `--preempt` 同时用 |
 | `-c` | 4096 | KV 总容量（token） |
 | `--kv-split` | 关 | 每个序列独占 `n_ctx / n_seq` 个 cell，而不是共享一个池 |
 | `--no-prefix-cache` | 关 | 请求结束就释放 KV，不做前缀复用 |
 | `--cache-seqs` | = slots | 只用来存缓存前缀的额外序列数（`--kv-split` 下为 0） |
-| `--preempt` | 关 | 交互请求可以抢占排在它之后的后台请求 |
+| `--preempt` | 关 | 交互请求可以抢占运行中的后台请求 |
 | `--kv-alloc` | conservative | `optimistic`：只预留 prompt + `--kv-chunk`，按需增长 |
 | `--kv-chunk` | 64 | 乐观分配每次增长的 cell 数 |
 | `--queue` | 64 | 排队上限，超过返回 429 |
@@ -167,6 +171,8 @@ AMD Ryzen 7 9700X（WSL2），纯 CPU，`-t 8`，Qwen2.5-0.5B-Instruct Q4_K_M，
 3 轮之间的差别都在 ±1.5% 以内。和第 2 周比，TTFT 变高是因为随机编号让每个 prompt 长了约 12 个 token，8 路时 prompt 总量超过了 256 的 prefill 预算，要分两步做完。用第 2 周完全相同的设置复测（同一个 prompt）：并发 1 时 TTFT 37.1 ms、114.9 tok/s，并发 8 时 247 ms、342.5 tok/s（第 2 周为 37 ms、113 tok/s 和 250 ms、336 tok/s），新代码没有性能回退。
 
 **指标 ②：后台满载时的交互延迟与后台吞吐**（固定窗口：6 路后台 worker 持续发请求，每个约 350 token prompt、128 token 输出；窗口内前台每秒到达 1 个交互请求，共 20 个，每个 32 token。后台吞吐只统计窗口内流出的 token）
+
+> 这组数字是用旧的老化规则测的（`--aging-ms`，默认 5 秒）。表里的 `--aging-ms 0` 现在写成 `--fifo`；换成后台保底之后还没有重测。
 
 | 配置 | 交互 TTFT p50 | p95 | p99 | 交互 ITL p95 | ITL p99 | 后台吞吐 | 每轮抢占 / 重算 token |
 |---|---|---|---|---|---|---|---|
@@ -256,7 +262,7 @@ Orbit 照常用云端模型，每次后台调用的同一个请求同时复制�
 - **资源**：KV 池都是 16384 token，并发上限都是 16。另加一组上限 64 的 vLLM，因为它的优先级调度不会为了腾并发位置而抢占，统一用 16 对它不利。
 - **负载**：前台每秒 1 个请求（46 token 输入、64 输出）；后台 8 / 16 / 32 路持续发请求（约 380 token 输入、256 输出）。
 - **轮数**：3 轮，每轮重启服务，每格每轮 60 个前台请求。63 格全部有效，没有失败的请求，所有请求都生成到了 `max_tokens`。
-- **Fugue 的老化时间是 `--aging-ms 60000`，不是默认的 5000**。排队超过老化时间的后台请求不能再被抢占，而 32 路后台时排队约 8 秒，用默认值的话优先级会失效。
+- **Fugue 的老化时间是 `--aging-ms 60000`，不是当时默认的 5000**。排队超过老化时间的后台请求不能再被抢占，而 32 路后台时排队约 8 秒，用默认值的话优先级会失效。测完之后，这条规则换成了不用按负载调的后台保底（调度器设计第 13 条），下面的数字仍是旧规则测的。
 
 **前台 TTFT p95，单位 ms（主指标，越低越好；3 轮中位数 [范围]）**
 
@@ -325,7 +331,7 @@ Fugue 抢占组每轮的抢占次数（中位数）：0 / 56 / 55。
 
 以后调整 Fugue 的参数（chunk、slot 数）再测，会作为补充实验单独列出，不替换上面的数字。
 
-复现：`python3 bench/compare.py run --models DIR`，约 2 小时。
+复现：切到提交 `bb1c910`，构建后运行 `python3 bench/compare.py run --models DIR`，约 2 小时。之后的版本已经没有 `--aging-ms`。
 
 ## 调度器设计（面试要能讲清）
 
@@ -340,8 +346,8 @@ prefill 和 decode 用同一套逻辑（「把 KV 补到输入长度」），所
 
 **准入**（`Engine::admit` / `plan`）在每个 step 前执行：
 
-1. 队头请求（按虚拟时间）需要一个空 slot。`plan()` 在所有序列里找与它的输入前缀最长的那条，决定复用多少（最多 `输入长度 - 1`，最后一个 token 要重新算出 logits）、写进哪条序列，并检查 KV 预留是否装得下（可淘汰的缓存前缀不计入占用）
-2. 装不下且开了 `--preempt`：如果队头是交互请求，就抢占一个排在它之后的后台请求，然后重试
+1. 队头请求需要一个空 slot。队头平时是最早的交互请求，没有交互请求时是最早的后台请求；轮到后台保底、又没有后台在跑时，反过来后台先（第 13 条）。`plan()` 在所有序列里找与它的输入前缀最长的那条，决定复用多少（最多 `输入长度 - 1`，最后一个 token 要重新算出 logits）、写进哪条序列，并检查 KV 预留是否装得下（可淘汰的缓存前缀不计入占用）
+2. 装不下且开了 `--preempt`：如果队头是交互请求，就抢占提交最晚的后台请求，然后重试
 3. 排队中被取消的请求不需要 slot，直接返回 `cancelled`
 
 **取舍（都是面试题）**：
@@ -352,14 +358,18 @@ prefill 和 decode 用同一套逻辑（「把 KV 补到输入长度」），所
 4. **KV 预留在共享时是保守的**。运行中的请求按 `prompt + max_new` 记账，不扣除共享的前缀；缓存前缀按自身长度记账。实际占用的 cell 是并集，不超过这个总和，所以不会超卖，代价是共享带来的内存节省没有转化成更高的并发。要精确记账，需要按 cell 做引用计数，相当于自己维护一份 llama.cpp 内部的元数据。
 5. **缓存前缀占着 cell，会不会拖慢 decode**。llama.cpp 的统一 KV 池用一张 mask 做 attention，扫描范围是「已占用 cell 的最高下标」（`get_n_kv`，按 256 对齐），不是当前序列自己的长度。我原以为缓存前缀会让每一步多读大量 K/V，指标 ⑤ 实测只慢 0.7%：CPU 的 flash attention 内核遇到被 mask 的 cell 直接跳过，不读 K/V。这个结论依赖后端和 flash attention，换环境要重测。（vLLM 的 PagedAttention 按每个序列的 block table 只算自己的 block，从结构上就没有这个问题。）
 6. **前缀复用是精确的，前提是对比方式正确**。同一个 prompt 重跑一次（复用 65/66 个 token，最后 1 个 token 单独算），输出和第一次不同；但和「冷启动、在同一位置切分 prefill」的结果逐 token 一致。原因是一个 token 的 KV 取决于它所在 batch 的形状（不同 batch 大小走不同的矩阵乘路径，浮点累加顺序不同）。所以 `test_engine` 用后者作为参照：复用路径和冷启动只差在 batch 形状上，位置和数值都没有错。
-7. **抢占的边界**。只有交互请求能抢，只抢后台请求，而且只抢虚拟时间比它晚的（后台请求的虚拟时间是 `t_submit + aging`）。所以一个已经等了超过 aging 的后台请求不会再被抢，抢占不会饿死后台。另外先估算「把所有可抢的都抢掉能不能装下」，装不下就一个都不抢，避免白白丢掉后台的进度。
+7. **抢占的边界**。只有交互请求能抢，只抢后台请求。唯一的例外是轮到后台保底时，提交最早的那个运行中的后台请求不能被抢，所以抢占不会饿死后台（第 13 条）。另外先估算「把所有可抢的都抢掉能不能装下」，装不下就一个都不抢，避免白白丢掉后台的进度。
 8. **抢占的恢复成本**。被抢请求的生成进度（已生成的 token、采样器和语法状态、计时）保存在 `Request::gen` 里，按原 `t_submit` 插回队列。它的 KV 留作缓存前缀：恢复时如果还在，只需重新 decode 最后 1 个 token；被 LRU 淘汰了，就要重算 prompt + 已生成部分。测试里两种情况各测一次：保留 KV 时 `recomputed_tokens = 0`、输出与不抢占逐 token 一致；不保留时重算 40 个 token。
-9. **乐观分配的规则**。准入只预留 `输入 + kv_chunk`；每个 step 前，按虚拟时间从早到晚给要 decode 的 slot 补 cell；不够时先淘汰缓存前缀，再抢占虚拟时间最晚的运行中请求（可能是它自己）。最早的请求永远不会被抢，而单个请求最多需要 `n_ctx_seq` 个 cell，所以系统总能推进，不会活锁。代价是请求实际输出接近 `max_tokens` 时会反复抢占和重算（指标 ④ 的长回答组）。被抢的请求按原 `t_submit` 回到队头，严格队头规则保证它先于新请求拿到 KV，抖动不会无限放大。
+9. **乐观分配的规则**。准入只预留 `输入 + kv_chunk`；每个 step 前，按顺序给要 decode 的 slot 补 cell：正在用保底的后台请求最先，然后是交互请求，最后是其他后台请求，同类按提交时间。不够时先淘汰缓存前缀，再抢占排在最后的运行中请求（可能是它自己）。排第一的请求不会被抢，而单个请求最多需要 `n_ctx_seq` 个 cell，所以它总能推进；保底开关切换会改变顺序，但每次切换之前都必须先生成几十到几百个 token，所以也不会来回互抢而没有进展。代价是请求实际输出接近 `max_tokens` 时会反复抢占和重算（指标 ④ 的长回答组）。被抢的请求按原 `t_submit` 回到队头，严格队头规则保证它先于新请求拿到 KV，抖动不会无限放大。
 10. **JSON 模式的采样快路径**。语法采样器要逐个检查候选 token 的文本，Qwen 的词表有 15 万。照搬 llama.cpp `common` 的做法：先用普通采样链采出一个 token，只检查这一个；不合法时才对全词表做语法约束再重新采样。采样在引擎线程上串行进行，慢路径会拖住同一 batch 的所有 slot，所以这一步很关键。
 11. **严格队头 vs 允许小请求插队**：最高优先级的请求装不下时，后面能装下的小请求也不放行。这样会损失一点利用率，但大请求不会被一直插队饿死。单测 `test_head_that_does_not_fit_blocks_smaller_ones` 固定了这个行为。被抢占的请求按原 `t_submit` 插回，通常就在队头，同样受这条规则保护。
 12. **预留 slot vs 抢占**：预留 slot 实现简单，交互请求到来时一定有位置，代价是后台满载时始终有一个 slot 空着。抢占让后台能用满所有 slot，交互请求来了再让出，代价是被抢的请求要恢复（KV 还在就几乎免费，被淘汰了就要重算）。指标 ② 的最后三行是这组对比。
-13. **老化用虚拟到达时间，而且不突破预留**：interactive 的虚拟时间是 `t_submit`，background 是 `t_submit + aging`，取更早的那个。后台请求只让给比它晚到不足 `aging` 的交互请求，两类都不会饿死。老化后的后台请求仍然不能占用预留 slot。
-    - 第一版的规则是「后台请求等待超过 aging 就排到所有 interactive 前面」，但交互请求自己不会变老。指标 ② 的实验跑出了问题：单 slot、6 路后台的稳态下，队列里永远有等了超过 5 秒的后台请求，交互请求被饿死，实验超时。修复后补了回归测试 `test_old_background_flow_cannot_starve_interactive`。抢占沿用同一个虚拟时间（第 7 条），所以两条规则不会互相打架。
+13. **后台保底按生成的 token 算，不按等待时间算**（`bg_share.h`）。前台永远先走，也能抢占后台；只防一件事：前台一直占满所有 slot，后台一个 token 都拿不到。
+    - **规则**（数字按默认的 10%）：有后台请求时记一笔「欠后台多少 token」。前台每生成 1 个加 0.1，后台每生成 1 个减 0.9，范围 0 到 64。涨到 64 就轮到后台：没有后台在跑时后台先出队，提交最早的那个运行中的后台不能被抢。降到 0 结束。没有后台请求时清零，后台不能攒份额。
+    - **保证的内容**：每轮后台至少生成 72 个 token（或者提前做完）；两轮之间前台最多生成 640 个，再加上等一个正在跑的前台请求结束。这是按 token 保证的，不是按时间：前台回答很长，或者 prompt 很长而回答很短时，后台要等得更久。slot 多时保底是一个 slot，不到 10%。
+    - **为什么不算 prefill**：如果算，长 prompt 的后台请求可能刚做完 prefill 份额就用光了，被抢时一个字都没输出。
+    - **为什么换掉老化**。第一版规则是「后台等待超过 aging 就排到所有交互请求前面」，单 slot、6 路后台时交互请求被饿死。第二版给后台的到达时间加上 `aging` 再统一排序，不会饿死了，但等了多久反映的是队列有多长，不是后台有没有在跑：32 路后台时后台拿着 90% 以上的算力，却因为排队约 8 秒、超过默认的 5 秒而不能再被抢，优先级失效。没有一个等待时间能适合所有负载，所以改成直接看后台拿到了多少 token。
+    - 保底的后台请求仍然不能占用预留 slot。回归测试 `test_waiting_long_gives_no_priority` 固定了「等得久不算理由」。
 14. **prefill 预算按 step 算，不按 slot 算**：它限制的是「这个 step 让正在吐字的序列多等多久」。chunk 越小，decode 越平滑（ITL 越稳），但长 prompt 的 TTFT 越长，prefill 的 batch 效率也越低。
 15. **统一 KV 池 vs 按序列切分**（`--kv-split`）：统一池（默认）让短请求和长请求共享容量，也是零拷贝前缀共享的前提；代价见第 5 条。llama.cpp 分配 cell 时不要求连续（`find_slot(ubatch, cont=false)`），所以统一池不会因碎片而分配失败，按 token 数记账就够了。
 16. **批处理下 greedy 输出可能变**：同一个 prompt 单独跑和跟别的请求一起跑，greedy 输出可能不同。原因和第 6 条相同：batch 组成不同，矩阵乘的累加顺序就不同，top-2 logits 很接近时 argmax 会翻转（batch invariance 问题）。第 2 周实测：`--slots 8` 一个一个跑与 `--slots 1` 结果 8/8 一致，8 个一起跑只有 5~6/8 一致，输出仍然通顺切题，不是隔离 bug。
@@ -411,6 +421,7 @@ prefill 和 decode 用同一套逻辑（「把 KV 补到输入长度」），所
 
 - **Tool calling**：Orbit 前台迁过来的前提。需要 llama.cpp `common/` 的 Jinja 模板和输出解析（现在构建时关掉了 `LLAMA_BUILD_COMMON`）。
 - **小模型做记忆抽取的质量**：真实流量已经看出 0.5B 不够用（指标 ③ 补充），要换更大的模型，并用 Orbit 的 LongMemEval 评测衡量。
-- **老化规则**：默认的 5 秒在后台排队久时会让抢占失效，指标 ⑥ 靠调大参数绕开。要改成不用按负载手调的规则。
+- **后台保底的 GPU 验收**：FIFO、旧规则默认 5 秒、新规则默认值三组对比，8 / 16 / 32 路后台，作为指标 ⑥ 的补充实验单独列出；指标 ② 也要用新规则重测。
+- **排队名额不分类**：前后台共用 `--queue` 个名额，后台排满后交互请求也会收到 429。要给交互请求留出名额。
 - **GPU 上的补充实验**：更小的 `--prefill-chunk`（验证 ITL 尾部的原因）、更多的 slot（把 KV 用满），以及缓存前缀的代价（指标 ⑤ 的结论只对 CPU 成立）。
 - **精确的共享记账**：按 cell 引用计数，让前缀共享省下的 KV 变成更高的并发。

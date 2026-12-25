@@ -1,15 +1,20 @@
 // Engine tests with a real model. Skipped (exit 77) when FUGUE_TEST_MODEL is not set.
 // All requests are greedy, so outputs are deterministic for a fixed batch composition.
+// Usage: test_engine [CASE...]   no names = all cases. ctest runs each case on its own; with
+// FUGUE_TEST_THREADS=2, `ctest -j 8` runs them side by side, which helps a lot under sanitizers.
 
 #include "engine.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #define CHECK(cond)                                                                       \
@@ -25,7 +30,8 @@ using namespace std::chrono_literals;
 
 namespace {
 
-const char * g_model = nullptr;
+const char * g_model   = nullptr;
+int          g_threads = 8;
 
 const std::string kSystem =
     "You are a careful assistant for a personal agent. You answer briefly and precisely. "
@@ -37,7 +43,7 @@ EngineConfig base_config() {
     EngineConfig c;
     c.model_path = g_model;
     c.n_ctx      = 4096;
-    c.n_threads  = 8;
+    c.n_threads  = g_threads;
     c.n_slots    = 2;
     c.n_reserved = 0;
     return c;
@@ -73,7 +79,7 @@ void read(Request & r, Result & out, int min_pieces = -1) {
     std::vector<Event> evs;
     while (!out.done && !out.error && (min_pieces < 0 || out.n_pieces < min_pieces)) {
         evs.clear();
-        CHECK(r.out.pop_all(evs, 120s));
+        CHECK(r.out.pop_all(evs, 600s)); // a queued request gets no events, and TSan is slow
         for (auto & ev : evs) {
             if (ev.kind == Event::Kind::kToken) {
                 out.text += ev.text;
@@ -151,7 +157,6 @@ void test_preemption(bool keep_kv) {
     cfg.n_slots      = 1;
     cfg.preempt      = true;
     cfg.prefix_cache = keep_kv;
-    cfg.aging_ms     = 60000;
     Engine e(cfg);
     e.start();
 
@@ -185,7 +190,6 @@ void test_state_and_events() {
     auto cfg     = base_config();
     cfg.n_slots  = 1;
     cfg.preempt  = true;
-    cfg.aging_ms = 60000;
     Engine e(cfg);
     CHECK(e.state(0).slots.size() == 1 && !e.state(0).slots[0].busy); // before the first request
     e.start();
@@ -262,6 +266,137 @@ void test_optimistic_under_pressure() {
     CHECK(m.find("fugue_kv_grows_total") != std::string::npos);
 }
 
+// One slot and interactive requests always waiting: background runs only in its guaranteed turns.
+void test_background_share() {
+    constexpr int kFgTokens = 24;
+
+    // Returns how many interactive requests ended before the background one, and its turns and preemptions.
+    auto go = [&](int share, bool fifo, int n_fg, int n_bg_tokens) {
+        auto cfg     = base_config();
+        cfg.n_slots  = 1;
+        cfg.preempt  = !fifo;
+        cfg.bg_share = share;
+        cfg.fifo     = fifo;
+        Engine e(cfg);
+        e.start();
+
+        std::vector<std::shared_ptr<Request>> fg;
+        for (int i = 0; i < n_fg; ++i) {
+            fg.push_back(make(e, "", kCount, kFgTokens));
+        }
+        auto   bg = make(e, "", kCount, n_bg_tokens, Priority::kBackground);
+        Result first;
+        bg->id = 1;
+        CHECK(e.submit(fg[0]) == SubmitResult::kOk);
+        read(*fg[0], first, 1); // the slot is taken before background arrives
+        CHECK(e.submit(bg) == SubmitResult::kOk);
+        for (int i = 1; i < n_fg; ++i) {
+            CHECK(e.submit(fg[static_cast<size_t>(i)]) == SubmitResult::kOk);
+        }
+
+        Result bg_out;
+        read(*bg, bg_out);
+        CHECK(bg_out.done && bg_out.last.timings.completion_tokens == n_bg_tokens);
+        read(*fg[0], first);
+        for (int i = 1; i < n_fg; ++i) {
+            Result out;
+            read(*fg[static_cast<size_t>(i)], out);
+            CHECK(out.done && out.last.timings.completion_tokens == kFgTokens);
+        }
+        e.stop();
+
+        const auto st     = e.state(0);
+        int        before = 0;
+        CHECK(!st.background_turn); // background ended inside its last turn, and that closed the turn
+        for (const auto & ev : st.events) {
+            if (ev.kind == EngineEvent::Kind::kFinish) {
+                if (ev.req == 1) {
+                    break;
+                }
+                ++before;
+            }
+        }
+        std::printf("  share %d%s: %d of %d interactive requests ended first, %llu turns, %d preemptions\n", share, fifo ? " fifo" : "", before, n_fg,
+                    static_cast<unsigned long long>(st.background_turns), bg_out.last.timings.preemptions);
+        return std::make_tuple(before, st.background_turns, bg_out.last.timings.preemptions);
+    };
+
+    // With 50 %, a turn comes after 128 interactive tokens and lasts 128 background tokens.
+    const auto [before, turns, preemptions] = go(50, false, 14, 160);
+    CHECK(before < 14);
+    CHECK(turns == 2 && preemptions == 1); // 128 tokens in the first turn, evicted when it ends, the rest in the second
+
+    CHECK((go(0, false, 8, 8) == std::make_tuple(8, uint64_t{0}, 0))); // no share: last
+    CHECK((go(50, true, 3, 8) == std::make_tuple(1, uint64_t{0}, 0)));   // FIFO: right after the request that was running
+}
+
+// Interactive and background requests grow into the same small KV pool while turns come and go.
+// The order that decides who loses its KV changes with every turn, and still all must finish.
+void test_share_under_kv_pressure() {
+    auto cfg     = base_config();
+    cfg.n_ctx    = 256;
+    cfg.n_slots  = 2;
+    cfg.preempt  = true;
+    cfg.bg_share = 30; // with one slot for each class, a turn ends after about 160 background tokens
+    cfg.kv_alloc = KvAlloc::kOptimistic;
+    cfg.kv_chunk = 16;
+    Engine e(cfg);
+    e.start();
+
+    std::vector<std::shared_ptr<Request>> reqs;
+    for (int i = 0; i < 8; ++i) {
+        reqs.push_back(make(e, "", kCount, 150, i < 2 ? Priority::kBackground : Priority::kInteractive));
+        CHECK(e.submit(reqs.back()) == SubmitResult::kOk);
+    }
+    int preemptions = 0;
+    for (auto & r : reqs) {
+        Result out;
+        read(*r, out);
+        CHECK(out.done && (out.last.finish_reason == "length" || out.last.finish_reason == "stop"));
+        preemptions += out.last.timings.preemptions;
+    }
+    e.stop();
+    const auto turns = e.state(0).background_turns;
+    std::printf("  2 background + 6 interactive in 256 cells: %d preemptions, %llu turns\n", preemptions, static_cast<unsigned long long>(turns));
+    CHECK(preemptions > 0 && turns >= 2);
+}
+
+// During its turn the background request keeps its KV, and the interactive ones must give way.
+void test_turn_keeps_its_kv() {
+    auto cfg     = base_config();
+    cfg.n_ctx    = 256;
+    cfg.n_slots  = 2;
+    cfg.preempt  = true;
+    cfg.bg_share = 50; // both slots get equal tokens during a turn, so it lasts until background is done
+    cfg.kv_alloc = KvAlloc::kOptimistic;
+    cfg.kv_chunk = 16;
+    Engine e(cfg);
+    e.start();
+
+    std::vector<std::shared_ptr<Request>> fg;
+    for (int i = 0; i < 5; ++i) {
+        fg.push_back(make(e, "", kCount, 150));
+    }
+    std::vector<Result> out(fg.size());
+    for (size_t i = 0; i < 2; ++i) { // both slots are taken before background arrives
+        CHECK(e.submit(fg[i]) == SubmitResult::kOk);
+        read(*fg[i], out[i], 1);
+    }
+    for (size_t i = 2; i < fg.size(); ++i) {
+        CHECK(e.submit(fg[i]) == SubmitResult::kOk);
+    }
+    const auto bg     = run(e, make(e, "", kCount, 150, Priority::kBackground));
+    int        fg_pre = 0;
+    for (size_t i = 0; i < fg.size(); ++i) {
+        read(*fg[i], out[i]);
+        CHECK(out[i].done);
+        fg_pre += out[i].last.timings.preemptions;
+    }
+    std::printf("  preemptions: background %d, interactive %d\n", bg.last.timings.preemptions, fg_pre);
+    CHECK(e.state(0).background_turns == 1);
+    CHECK(bg.last.timings.preemptions == 0 && fg_pre > 0);
+}
+
 void test_json_mode() {
     Engine e(base_config());
     e.start();
@@ -301,30 +436,46 @@ void test_cancel_while_queued() {
 
 } // namespace
 
-int main() {
+int main(int argc, char ** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
     g_model = std::getenv("FUGUE_TEST_MODEL");
     if (g_model == nullptr || *g_model == '\0') {
         std::puts("FUGUE_TEST_MODEL not set, skipping");
         return 77;
     }
+    if (const char * n = std::getenv("FUGUE_TEST_THREADS")) {
+        g_threads = std::atoi(n);
+    }
+
+    // CMakeLists.txt lists the same names.
+    const std::vector<std::pair<std::string, void (*)()>> cases = {
+        {"prefix_reuse", test_prefix_reuse},
+        {"preempt_keep_kv", [] { test_preemption(true); }},
+        {"preempt_recompute", [] { test_preemption(false); }},
+        {"state_and_events", test_state_and_events},
+        {"optimistic_under_pressure", test_optimistic_under_pressure},
+        {"background_share", test_background_share},
+        {"share_under_kv_pressure", test_share_under_kv_pressure},
+        {"turn_keeps_its_kv", test_turn_keeps_its_kv},
+        {"json_mode", test_json_mode},
+        {"cancel_while_queued", test_cancel_while_queued},
+    };
+    std::vector<std::string> names(argv + 1, argv + argc);
+    for (const auto & n : names) {
+        if (std::none_of(cases.begin(), cases.end(), [&](const auto & c) { return c.first == n; })) {
+            std::fprintf(stderr, "unknown case %s\n", n.c_str());
+            return 1;
+        }
+    }
+
     llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
     BackendGuard backend;
-
-    std::puts("prefix_reuse");
-    test_prefix_reuse();
-    std::puts("preemption, KV kept");
-    test_preemption(true);
-    std::puts("preemption, recompute");
-    test_preemption(false);
-    std::puts("state and events");
-    test_state_and_events();
-    std::puts("optimistic_under_pressure");
-    test_optimistic_under_pressure();
-    std::puts("json_mode");
-    test_json_mode();
-    std::puts("cancel_while_queued");
-    test_cancel_while_queued();
-    std::puts("all engine tests passed");
+    for (const auto & [name, fn] : cases) {
+        if (names.empty() || std::find(names.begin(), names.end(), name) != names.end()) {
+            std::puts(name.c_str());
+            fn();
+        }
+    }
+    std::puts("engine tests passed");
     return 0;
 }

@@ -4,7 +4,6 @@
 #include "request.h"
 
 #include <algorithm>
-#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -16,18 +15,22 @@ namespace fugue {
 // Bounded two-class queue between HTTP workers (producers) and the engine thread (consumer).
 // When it is full, try_push fails and the caller answers 429 instead of growing memory.
 //
-// Order: by virtual arrival time. Interactive requests use t_submit, background ones use
-// t_submit + aging. So background yields to interactive requests that arrive less than `aging`
-// after it, and neither class can starve the other. aging = 0 is plain FIFO across classes.
+// Order: interactive before background, and by submit time within a class. How long a request
+// has waited does not matter, because that grows with the queue, not with how little background
+// gets. The engine decides when background may go first (see BackgroundShare). `fifo` ignores the
+// classes and orders by submit time only.
 class RequestQueue {
 public:
     enum class PushResult { kOk, kFull, kClosed };
 
-    RequestQueue(size_t capacity, std::chrono::milliseconds aging) : capacity_(capacity), aging_(aging) {}
+    // What the next background request may do.
+    enum class Background {
+        kBlocked, // may not run, for example because only reserved slots are left
+        kYields,  // runs if no interactive request waits
+        kFirst,   // goes before interactive requests
+    };
 
-    Clock::time_point vtime(const Request & r) const {
-        return r.priority == Priority::kBackground ? r.t_submit + aging_ : r.t_submit;
-    }
+    explicit RequestQueue(size_t capacity, bool fifo = false) : capacity_(capacity), fifo_(fifo) {}
 
     PushResult try_push(std::shared_ptr<Request> req) {
         {
@@ -73,9 +76,9 @@ public:
     // `fits(req)` says if the engine has room for req. The first eligible request in order
     // must fit, smaller ones behind it may not pass it, so a large request is not starved.
     template <class Fits>
-    std::shared_ptr<Request> pop_next(bool background_allowed, Fits && fits) {
+    std::shared_ptr<Request> pop_next(Background bg, Fits && fits) {
         std::lock_guard<std::mutex> lk(mu_);
-        Deque * q = pick(background_allowed);
+        Deque * q = pick(bg);
         if (q == nullptr || (!q->front()->cancelled.load() && !fits(*q->front()))) {
             return nullptr;
         }
@@ -85,9 +88,9 @@ public:
     }
 
     // The request pop_next would look at, without removing it.
-    std::shared_ptr<Request> peek_next(bool background_allowed) {
+    std::shared_ptr<Request> peek_next(Background bg) {
         std::lock_guard<std::mutex> lk(mu_);
-        Deque * q = pick(background_allowed);
+        Deque * q = pick(bg);
         return q ? q->front() : nullptr;
     }
 
@@ -111,9 +114,11 @@ public:
         return out;
     }
 
-    // Every waiting request in queue order, for the dashboard. Reading `gen` is safe here: the
-    // engine changes it only before requeue() or after pop_next(), and both take mu_.
-    std::vector<QueueView> views() const {
+    // Every waiting request in queue order, for the dashboard. With kFirst only the oldest
+    // background request goes first, because the ones after it yield again once it runs.
+    // Reading `gen` is safe here: the engine changes it only before requeue() or after
+    // pop_next(), and both take mu_.
+    std::vector<QueueView> views(Background bg) const {
         std::vector<QueueView> out;
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -121,11 +126,18 @@ public:
             for (const auto * q : {&interactive_, &background_}) {
                 for (const auto & r : *q) {
                     out.push_back({r->id, r->priority, static_cast<int>(r->prompt.size()), static_cast<int>(r->gen.generated.size()),
-                                   r->gen.tm.preemptions, r->t_submit, vtime(*r)});
+                                   r->gen.tm.preemptions, r->t_submit});
                 }
             }
         }
-        std::stable_sort(out.begin(), out.end(), [](const QueueView & a, const QueueView & b) { return a.t_virtual < b.t_virtual; });
+        if (fifo_) {
+            std::stable_sort(out.begin(), out.end(), [](const QueueView & a, const QueueView & b) { return a.t_submit < b.t_submit; });
+        } else if (bg == Background::kFirst) {
+            const auto first = std::find_if(out.begin(), out.end(), [](const QueueView & v) { return v.priority == Priority::kBackground; });
+            if (first != out.end()) {
+                std::rotate(out.begin(), first, first + 1);
+            }
+        }
         return out;
     }
 
@@ -145,29 +157,28 @@ private:
     Deque & deque_of(const Request & r) { return r.priority == Priority::kInteractive ? interactive_ : background_; }
 
     // Caller holds mu_.
-    Deque * pick(bool background_allowed) {
+    Deque * pick(Background bg) {
         for (auto * q : {&interactive_, &background_}) {
             if (!q->empty() && q->front()->cancelled.load()) {
                 return q;
             }
         }
-        const bool bg_first = !background_.empty() && (interactive_.empty() || vtime(*background_.front()) < vtime(*interactive_.front()));
-        for (auto * q : {bg_first ? &background_ : &interactive_, bg_first ? &interactive_ : &background_}) {
-            if (q->empty() || (q == &background_ && !background_allowed)) {
-                continue;
-            }
-            return q;
+        if (background_.empty() || bg == Background::kBlocked) {
+            return interactive_.empty() ? nullptr : &interactive_;
         }
-        return nullptr;
+        if (interactive_.empty() || bg == Background::kFirst) {
+            return &background_;
+        }
+        return fifo_ && background_.front()->t_submit < interactive_.front()->t_submit ? &background_ : &interactive_;
     }
 
-    const size_t                    capacity_;
-    const std::chrono::milliseconds aging_;
-    mutable std::mutex              mu_;
-    std::condition_variable         cv_;
-    Deque                           interactive_;
-    Deque                           background_;
-    bool                            closed_ = false;
+    const size_t            capacity_;
+    const bool              fifo_;
+    mutable std::mutex      mu_;
+    std::condition_variable cv_;
+    Deque                   interactive_;
+    Deque                   background_;
+    bool                    closed_ = false;
 };
 
 } // namespace fugue
