@@ -5,7 +5,7 @@
   python3 bench/compare_share.py report results/compare-...
 
 Load, passes and checks are those of compare.py, and so are the arguments. FUGUE_OLD is a CUDA build
-of commit bb1c910, the last one with --aging-ms (default ~/build/fugue/aging-bb1c910/fugue).
+of commit b8d7e84, the last one with --aging-ms (default ~/build/fugue/aging-b8d7e84/fugue).
 
 Criteria fixed before the first run: with 16 and 32 background workers, the new rule has a median
 TTFT p95 of at most 100 ms and a median background throughput at most 5 % below FIFO.
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import compare
 
-OLD = Path(os.environ.get("FUGUE_OLD", Path.home() / "build/fugue/aging-bb1c910/fugue"))
+OLD = Path(os.environ.get("FUGUE_OLD", Path.home() / "build/fugue/aging-b8d7e84/fugue"))
 CAP = str(compare.CAP)
 
 compare.__doc__ = __doc__
@@ -41,5 +41,5 @@ compare.command = command
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["run"] and not OLD.exists():
-        sys.exit(f"missing: {OLD}; build commit bb1c910 with the cuda preset and set FUGUE_OLD")
+        sys.exit(f"missing: {OLD}; build commit b8d7e84 with the cuda preset and set FUGUE_OLD")
     sys.exit(compare.main())
