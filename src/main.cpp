@@ -192,7 +192,7 @@ int main(int argc, char ** argv) {
         fugue::Engine     engine(args.engine);
         fugue::HttpServer server(engine, std::filesystem::path(args.engine.model_path).stem().string(), fugue::HttpOptions::for_engine(args.engine));
         if (!server.bind(args.host, args.port)) {
-            std::fprintf(stderr, "fugue: cannot bind %s:%d\n", args.host.c_str(), args.port);
+            std::fprintf(stderr, "fugue: cannot bind %s:%d, is another server using the port?\n", args.host.c_str(), args.port);
             return 1;
         }
 

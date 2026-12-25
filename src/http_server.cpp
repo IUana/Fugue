@@ -241,6 +241,10 @@ HttpServer::HttpServer(Engine & engine, std::string model_name, const HttpOption
     svr_.new_task_queue      = [max_threads, max_pending] {
         return new httplib::ThreadPool(std::min<size_t>(8, max_threads), max_threads, max_pending);
     };
+    // httplib's default is SO_REUSEPORT: a second server on the same port would start without an
+    // error, and the kernel would split the requests between the two. SO_REUSEADDR only allows a
+    // restart while old connections are still in TIME_WAIT.
+    svr_.set_socket_options([](socket_t sock) { httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1); });
     svr_.set_payload_max_length(opts.max_body_bytes);
     svr_.set_read_timeout(opts.read_timeout_sec, 0);
 

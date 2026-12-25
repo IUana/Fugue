@@ -442,8 +442,7 @@ void test_cancel_while_queued() {
     CHECK(busy_out.done);
 }
 
-// A port nobody uses. httplib sets SO_REUSEPORT, so with a fixed one, two test runs at the same
-// time would both bind it and get each other's requests.
+// A port nobody uses, so that test runs at the same time do not get in each other's way.
 int free_port() {
     const int   fd = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in addr{};
@@ -527,6 +526,29 @@ private:
     std::mutex               mu_;
     std::vector<int>         codes_;
 };
+
+// Regression: a second server on the same port used to start and take part of the requests.
+void test_http_port_in_use() {
+    const auto cfg  = base_config();
+    const auto opts = HttpOptions::for_engine(cfg);
+    const int  port = free_port();
+    Engine     e(cfg);
+    {
+        HttpServer first(e, "first", opts);
+        CHECK(first.bind("127.0.0.1", port));
+        HttpServer second(e, "second", opts);
+        CHECK(!second.bind("127.0.0.1", port));
+
+        std::thread     t([&] { first.run(); });
+        httplib::Client c("127.0.0.1", port);
+        const auto      r = c.Get("/v1/models");
+        CHECK(r && r->status == 200 && r->body.find("first") != std::string::npos);
+        first.stop(); // the server closes the connection first, so its side stays in TIME_WAIT
+        t.join();
+    }
+    HttpServer again(e, "again", opts);
+    CHECK(again.bind("127.0.0.1", port)); // a restart need not wait for that
+}
 
 // The engine does not run at first, so requests only fill the queue.
 void test_http_queue_places() {
@@ -616,6 +638,7 @@ int main(int argc, char ** argv) {
         {"turn_keeps_its_kv", test_turn_keeps_its_kv},
         {"json_mode", test_json_mode},
         {"cancel_while_queued", test_cancel_while_queued},
+        {"http_port_in_use", test_http_port_in_use},
         {"http_queue_places", test_http_queue_places},
         {"http_workers_at_worst", test_http_workers_at_worst},
     };
