@@ -9,6 +9,8 @@
   让每一次对话及时得到回应，让每一段思考从容接续。
 </p>
 
+https://github.com/user-attachments/assets/831e25db-99fc-44e3-912a-026c6bb0b09e
+
 面向 Agent 负载的端侧 LLM 推理调度服务。C++17，基于 llama.cpp 的 C API，对外提供 OpenAI 兼容的流式接口。
 
 核心问题：**一台资源受限的设备上，多个 Agent 任务抢同一份算力时，怎么调度**。比如用户正在等的交互回复，不应该被后台的批量摘要任务卡住；几十个共享同一段 system prompt 的请求，不应该每次都把它重新算一遍。
