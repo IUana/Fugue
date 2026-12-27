@@ -17,6 +17,7 @@ import datetime as dt
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import statistics
@@ -211,12 +212,16 @@ def meta(args, plan):
     }
 
 
+def load_flags(load, plan, warmup):
+    flags = [*WORKLOAD, "--bg-concurrency", str(load), "--fg-requests", str(plan["warmup_fg"] if warmup else plan["fg"])]
+    return flags if warmup else [*flags, "--idle-requests", str(plan["idle"])]
+
+
 def measure(args, name, load, plan, out, label, warmup=False):
     engine, _, flags = CONFIGS[name]
-    cmd = [sys.executable, str(ROOT / "bench/bench.py"), "--url", f"http://127.0.0.1:{PORT}", "--server", engine, *flags, *WORKLOAD,
-           "--bg-concurrency", str(load), "--fg-requests", str(plan["warmup_fg"] if warmup else plan["fg"])]
+    cmd = [sys.executable, str(ROOT / "bench/bench.py"), "--url", f"http://127.0.0.1:{PORT}", "--server", engine, *flags, *load_flags(load, plan, warmup)]
     if not warmup:
-        cmd += ["--idle-requests", str(plan["idle"]), "--label", label, "--out", str(out / "raw.jsonl")]
+        cmd += ["--label", label, "--out", str(out / "raw.jsonl")]
     with GpuSampler() as g:
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=1800)
     if not warmup:
@@ -264,10 +269,14 @@ def run(args):
         sys.exit("not starting; fix these, or pass --force for a run whose numbers you will not use")
     if not args.resume:
         info = meta(args, plan)
-        if info["uncommitted"] and not args.smoke:
+        if info["uncommitted"] and not args.smoke and not args.snapshot:
             sys.exit(f"commit first, a full run has to be reproducible: {', '.join(info['uncommitted'])}")
         out = ROOT / "results" / f"compare-{'smoke-' if args.smoke else ''}{dt.datetime.now():%Y%m%d-%H%M%S}"
         out.mkdir(parents=True)
+        for f in info["uncommitted"]:
+            if (ROOT / f).exists():
+                (out / "code" / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / f, out / "code" / f)
         (out / "meta.json").write_text(json.dumps({**info, "forced": bool(problems)}, indent=1), encoding="utf-8")
     print(f"results: {out}", flush=True)
 
@@ -349,6 +358,7 @@ def main():
     p.add_argument("--fugue", type=Path, default=Path.home() / "build/fugue/cuda/fugue")
     p.add_argument("--configs", nargs="+", choices=list(CONFIGS), default=list(CONFIGS), metavar="NAME", help=", ".join(CONFIGS))
     p.add_argument("--smoke", action="store_true")
+    p.add_argument("--snapshot", action="store_true", help="allow uncommitted code; the changed files are copied into the results")
     p.add_argument("--resume", type=Path, metavar="RESULTS_DIR")
     p.add_argument("--force", action="store_true", help="start although the preflight checks failed; the report is marked as a test")
     p = sub.add_parser("report")

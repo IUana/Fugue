@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Load generator for streaming chat APIs: Fugue, vLLM and SGLang. Standard library only.
+"""Load generator for streaming chat APIs: Fugue, vLLM, SGLang and Superfluid. Standard library only.
 
 Modes
   closed  --concurrency workers send requests back to back until --requests are done.
@@ -7,6 +7,9 @@ Modes
           requests arrive open-loop, one every --fg-interval seconds, for --fg-requests.
           Background throughput counts only tokens streamed inside that window, so
           configurations are compared over the same time span and the same arrivals.
+  saturate  --concurrency foreground workers send back to back and keep every slot busy. After
+          --bg-warmup seconds --bg-concurrency background workers join, and what each side
+          receives is counted for --window seconds. Shows whether background work starves.
 
 Every mode can repeat --rounds times against the same server; the summary gives the
 median and the min..max range across rounds. TTFT is measured to the first non-empty
@@ -38,7 +41,9 @@ PRIORITY = {
     "fugue": {"interactive": "interactive", "background": "background"},
     "vllm": {"interactive": 0, "background": 1},
     "sglang": {"interactive": 100, "background": 0},
+    "superfluid": {"interactive": "interactive", "background": "background"},
 }
+QOS_HEADER = "x-superfluid-qos"  # Superfluid reads the class from a header, the others from the body
 WARMUP_REQUESTS = 3  # sent before the idle measurement and not counted
 
 DEFAULT_PROMPT = "Explain in about 100 words why a KV cache speeds up autoregressive decoding."
@@ -54,7 +59,7 @@ def percentile(values, p):
     return s[k]
 
 
-def stream_request(url, payload, timeout):
+def stream_request(url, payload, timeout, headers=None):
     """Sends one streaming chat request. Returns a dict; token_times are the perf_counter() values
     of the content deltas and token_counts the number of tokens in each."""
     u = urlparse(url)
@@ -65,7 +70,7 @@ def stream_request(url, payload, timeout):
     usage = {}
     try:
         conn.request("POST", "/v1/chat/completions", body=json.dumps(payload),
-                     headers={"Content-Type": "application/json"})
+                     headers={"Content-Type": "application/json", **(headers or {})})
         resp = conn.getresponse()
         if resp.status != 200:
             return {"ok": False, "status": resp.status, "error": resp.read().decode(errors="replace")[:200],
@@ -89,7 +94,8 @@ def stream_request(url, payload, timeout):
             if not obj["choices"]:
                 continue  # the usage chunk after the last delta
             choice = obj["choices"][0]
-            content = choice["delta"].get("content")
+            # Superfluid sends Qwen3's empty thinking block as reasoning_content, the others as plain content
+            content = choice["delta"].get("content") or choice["delta"].get("reasoning_content")
             if content:
                 times.append(time.perf_counter())
                 text.append(content)
@@ -215,12 +221,17 @@ def make_payload(args, prompt, priority, max_tokens, nonce=None):
         "temperature": args.temperature,
         "stream": True,
     }
-    if not args.no_priority:
+    if not args.no_priority and args.server != "superfluid":
         payload["priority"] = PRIORITY[args.server][priority]
     if args.server != "fugue":  # Fugue sends one token per delta and always reports usage at the end
         payload["model"] = args.model
         payload["stream_options"] = {"include_usage": True, "continuous_usage_stats": True}
     return payload
+
+
+def send(args, prompt, priority, max_tokens, nonce=None):
+    headers = {QOS_HEADER: PRIORITY["superfluid"][priority]} if args.server == "superfluid" and not args.no_priority else None
+    return stream_request(args.url, make_payload(args, prompt, priority, max_tokens, nonce), args.timeout, headers)
 
 
 class Prompts:
@@ -259,7 +270,7 @@ def run_closed(args, prompts):
                     return
                 remaining[0] -= 1
             prompt, nonce = prompts.next()
-            r = stream_request(args.url, make_payload(args, prompt, args.priority, args.max_tokens, nonce), args.timeout)
+            r = send(args, prompt, args.priority, args.max_tokens, nonce)
             with lock:
                 results.append(r)
 
@@ -277,7 +288,7 @@ def run_idle(args, prompts):
     results = []
     for i in range(WARMUP_REQUESTS + args.idle_requests):
         prompt, nonce = prompts.next()
-        r = stream_request(args.url, make_payload(args, prompt, args.priority, args.max_tokens, nonce), args.timeout)
+        r = send(args, prompt, args.priority, args.max_tokens, nonce)
         if i >= WARMUP_REQUESTS:
             results.append(r)
     return results
@@ -290,13 +301,13 @@ def run_mixed(args, prompts, bg_prompts):
     def bg_worker():
         while not stop_bg.is_set():
             prompt, nonce = bg_prompts.next()
-            r = stream_request(args.url, make_payload(args, prompt, "background", args.bg_max_tokens, nonce), args.timeout)
+            r = send(args, prompt, "background", args.bg_max_tokens, nonce)
             with lock:
                 bg_results.append(r)
 
     def fg_one():
         prompt, nonce = prompts.next()
-        r = stream_request(args.url, make_payload(args, prompt, args.priority, args.max_tokens, nonce), args.timeout)
+        r = send(args, prompt, args.priority, args.max_tokens, nonce)
         with lock:
             results.append(r)
 
@@ -325,8 +336,45 @@ def run_mixed(args, prompts, bg_prompts):
         t.join()
 
     window = window_end - t0
-    bg_tokens = sum(n for r in bg_results for ts, n in zip(r["token_times"], r["token_counts"]) if t0 <= ts < window_end)
-    return results, bg_results, window, bg_tokens
+    return results, bg_results, window, tokens_between(bg_results, t0, window_end)
+
+
+def tokens_between(results, t0, t1):
+    return sum(n for r in results for ts, n in zip(r["token_times"], r["token_counts"]) if t0 <= ts < t1)
+
+
+def run_saturate(args, prompts, bg_prompts):
+    results, bg_results, lock, stop = [], [], threading.Lock(), threading.Event()
+
+    def worker(source, priority, max_tokens, out):
+        while not stop.is_set():
+            prompt, nonce = source.next()
+            r = send(args, prompt, priority, max_tokens, nonce)
+            with lock:
+                out.append(r)
+
+    fg = [threading.Thread(target=worker, args=(prompts, args.priority, args.max_tokens, results), daemon=True) for _ in range(args.concurrency)]
+    bg = [threading.Thread(target=worker, args=(bg_prompts, "background", args.bg_max_tokens, bg_results), daemon=True) for _ in range(args.bg_concurrency)]
+    for t in fg:
+        t.start()
+    time.sleep(args.bg_warmup)
+    t0 = time.perf_counter()
+    for t in bg:
+        t.start()
+    time.sleep(args.window)
+    t1 = time.perf_counter()
+    stop.set()  # requests in flight still finish, so a starved background request completes after t1
+    for t in fg + bg:
+        t.join()
+    first = [r["token_times"][0] for r in bg_results if r["token_times"]]
+    extra = {
+        "fg_window_tok_s": tokens_between(results, t0, t1) / (t1 - t0),
+        "bg_window_tokens": tokens_between(bg_results, t0, t1),
+        "bg_done_in_window": sum(r["ok"] and r["t0"] + r["total_s"] < t1 for r in bg_results),
+        "bg_first_token_s": min(first) - t0 if first else float("nan"),
+    }
+    # TTFT is only about requests sent inside the window, the load is not steady before and after it
+    return [r for r in results if t0 <= r["t0"] < t1], bg_results, t1 - t0, extra
 
 
 def length_share(results):
@@ -371,7 +419,7 @@ def summarize_round(args, results, bg_results, wall, bg_window_tokens, m0, m1, s
         s.update({"idle_ttft_p50": percentile(idle_ok, 50), "idle_ttft_p95": percentile(idle_ok, 95)})
         if ok:
             s["slowdown_p95"] = s["ttft_p95"] / s["idle_ttft_p95"]
-    if args.mode == "mixed":
+    if args.mode != "closed":
         bg_ok = [r for r in bg_results if r["ok"]]
         s.update({
             "bg_requests": len(bg_results), "bg_ok": len(bg_ok),
@@ -411,7 +459,7 @@ def print_summary(args, rounds):
     n_ok = sum(r["ok"] for r in rounds)
     n_req = sum(r["requests"] for r in rounds)
     head = f"rounds: {len(rounds)}  requests: {n_req}  ok: {n_ok}  failed: {n_req - n_ok}"
-    if args.mode == "mixed":
+    if args.mode != "closed":
         head += (f"  bg: {args.bg_concurrency} workers, {sum(r['bg_ok'] for r in rounds)}/"
                  f"{sum(r['bg_requests'] for r in rounds)} ok")
     print(head)
@@ -442,7 +490,11 @@ def print_summary(args, rounds):
     line("queue p95 (server)", "queue_p95", "ms")
     line("throughput", "tok_s", "completion tok/s")
     line("decode speed per request", "decode_tps", "tok/s (server, mean)")
-    if args.mode == "mixed":
+    line("fg throughput (window)", "fg_window_tok_s", "tok/s")
+    line("bg tokens in window", "bg_window_tokens", "", 0)
+    line("bg done in window", "bg_done_in_window", "", 0)
+    line("bg first token after", "bg_first_token_s", "s")
+    if args.mode != "closed":
         line("bg throughput (window)", "bg_window_tok_s", "tok/s")
         line("bg itl p95", "bg_itl_p95", "ms")
         line("bg ran to max_tokens", "bg_length_share", "", 2)
@@ -463,10 +515,10 @@ def main():
     ap.add_argument("--model", help="model name to send to vLLM or SGLang (default: the first one the server lists)")
     ap.add_argument("--no-priority", action="store_true", help="do not send a priority; vLLM rejects one unless it runs with --scheduling-policy priority")
     ap.add_argument("--no-think", action="store_true", help="append Qwen3's /no_think switch to every prompt, the same text for every server")
-    ap.add_argument("--mode", choices=["closed", "mixed"], default="closed")
+    ap.add_argument("--mode", choices=["closed", "mixed", "saturate"], default="closed")
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("-n", "--requests", type=int, default=8, help="closed: requests per round")
-    ap.add_argument("-c", "--concurrency", type=int, default=1, help="closed: workers")
+    ap.add_argument("-c", "--concurrency", type=int, default=1, help="closed, saturate: workers")
     ap.add_argument("--max-tokens", type=int, default=128)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--priority", choices=["interactive", "background"], default="interactive")
@@ -480,6 +532,7 @@ def main():
     ap.add_argument("--bg-concurrency", type=int, default=0, help="mixed: background workers")
     ap.add_argument("--bg-max-tokens", type=int, default=256)
     ap.add_argument("--bg-warmup", type=float, default=2.0, help="mixed: seconds of background load before the window")
+    ap.add_argument("--window", type=float, default=60, help="saturate: seconds measured")
     ap.add_argument("--idle-requests", type=int, default=0, help="mixed: first send this many foreground requests one by one to the idle server")
     ap.add_argument("--sample-metrics", action="store_true", help="poll /metrics during the run for mean KV and slot use")
     ap.add_argument("--label", default="", help="free text stored with --out records")
@@ -502,8 +555,12 @@ def main():
         sampler = GaugeSampler(args.url) if args.sample_metrics else None
         if sampler:
             sampler.__enter__()
+        extra = {}
         try:
-            if args.mode == "closed":
+            if args.mode == "saturate":
+                results, bg_results, wall, extra = run_saturate(args, prompts, bg_prompts)
+                bg_tokens = extra["bg_window_tokens"]
+            elif args.mode == "closed":
                 results, bg_results, wall = run_closed(args, prompts)
                 bg_tokens = 0
             else:
@@ -513,6 +570,7 @@ def main():
                 sampler.__exit__(None, None, None)
         m1 = read_metrics(args.url) if fugue else {}
         s = summarize_round(args, results, bg_results, wall, bg_tokens, m0, m1, sampler, idle)
+        s.update(extra)
         rounds.append(s)
         if args.out:
             with open(args.out, "a", encoding="utf-8") as f:
